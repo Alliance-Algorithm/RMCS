@@ -28,8 +28,8 @@ public:
         , status_ring_(24.0, 26.5, 600.0, 300)
         , ctrl_transition_(0.5, kit::Easing::EASE_IN_OUT_CUBIC) {
 
-        double deformable_leg_min_angle_deg = 8.0;
-        double deformable_leg_max_angle_deg = 58.0;
+        double deformable_leg_min_angle_deg = 17.0;
+        double deformable_leg_max_angle_deg = 75.0;
         get_parameter_or(
             "deformable_leg_min_angle_deg", deformable_leg_min_angle_deg,
             deformable_leg_min_angle_deg);
