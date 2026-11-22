@@ -99,6 +99,7 @@ public:
         status_component.register_output(name_prefix + "/velocity", velocity_, 0.0);
         status_component.register_output(name_prefix + "/torque", torque_, 0.0);
         status_component.register_output(name_prefix + "/raw_angle", raw_angle_, 0);
+        status_component.register_output(name_prefix + "/online", online_, false);
 
         command_component.register_input(name_prefix + "/control_torque", control_torque_);
     }
@@ -108,6 +109,7 @@ public:
     void configure(const LKMotorConfig& config) {
         using namespace rmcs_core::hardware::device;
         double torque_constant, rated_torque, max_torque;
+        double reduction_ratio = 1.0;
         [[maybe_unused]] double rated_current;
         switch (config.motor_type) {
         case LKMotorType::MF7015V210T:
@@ -119,6 +121,7 @@ public:
             break;
         case LKMotorType::MG4010E_i10V3:
             torque_constant = 0.07 * 10;
+            reduction_ratio = 10.0;
             rated_current = 3.5;
             rated_torque = 2.5;
             max_torque = 4.5;
@@ -126,6 +129,7 @@ public:
             break;
         case LKMotorType::MG4010E_i36V3:
             torque_constant = 2.58;
+            reduction_ratio = 36.0;
             rated_current = 3.5;
             rated_torque = 9;
             max_torque = 18;
@@ -133,6 +137,7 @@ public:
             break;
         case LKMotorType::MG8010E_i36:
             torque_constant = 0.15 * 36;
+            reduction_ratio = 36.0;
             rated_current = 6.9;
             rated_torque = 35.0;
             max_torque = 45.0;
@@ -147,6 +152,7 @@ public:
             break;
         case LKMotorType::MG6012_i36:
             torque_constant = 0.175 * 36.0;
+            reduction_ratio = 36.0;
             rated_current = 4.0;
             rated_torque = 25.0;
             max_torque = 40.0;
@@ -154,6 +160,7 @@ public:
             break;
         case LKMotorType::MG4005E_i10V3:
             torque_constant = 0.06 * 10.0;
+            reduction_ratio = 10.0;
             rated_current = 1.8;
             rated_torque = 1.0;
             max_torque = 2.5;
@@ -161,6 +168,7 @@ public:
             break;
         case LKMotorType::MG4005_i10V2:
             torque_constant = 0.06 * 10.0;
+            reduction_ratio = 10.0;
             rated_current = 1.6;
             rated_torque = 1.0;
             max_torque = 2.5;
@@ -168,13 +176,15 @@ public:
             break;
         case LKMotorType::MG5010E_i10V3:
             torque_constant = 0.1 * 10.0;
+            reduction_ratio = 10.0;
             rated_current = 4.4;
             rated_torque = 4.0;
-            max_torque = 10.0;
+            max_torque = 20.0;
             LSB = 648000;
             break;
         case LKMotorType::MG5010E_i36V3:
             torque_constant = 0.1 * 36.0;
+            reduction_ratio = 36.0;
             rated_current = 4.4;
             rated_torque = 13.0;
             max_torque = 70.0;
@@ -189,6 +199,7 @@ public:
             break;
         case LKMotorType::MG8016E_i6V2:
             torque_constant = 2.9;
+            reduction_ratio = 6.0;
             rated_current = 8.4;
             rated_torque = 12.0;
             max_torque = 45.0;
@@ -207,7 +218,9 @@ public:
             ((1.0 / encoder_resolution_) / config.gear_ratio) * 2.0 * std::numbers::pi;
         angle_to_raw_angle_coefficient_ = 1.0 / raw_angle_to_angle_coefficient_;
 
-        raw_velocity_to_velocity_coefficient_ = 1.0 / config.gear_ratio * (std::numbers::pi / 180);
+        // LK 协议反馈的速度是转子侧 deg/s，必须同时除以内部减速比和外部传动比
+        raw_velocity_to_velocity_coefficient_ =
+            1.0 / (reduction_ratio * config.gear_ratio) * (std::numbers::pi / 180);
         velocity_to_raw_velocity_coefficient_ = 1.0 / raw_velocity_to_velocity_coefficient_;
 
         raw_current_to_torque_coefficient_ = // 含有传动比
@@ -233,10 +246,24 @@ public:
         if (command_byte == 0x9C || command_byte == 0xA4 || command_byte == 0xA1
             || command_byte == 0xAD) {
             can_result_.store(CanPacket8{can_result}, std::memory_order::relaxed);
+            received_frames_.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
     void update() {
+        // online：超过 kOnlineTimeoutTicks 个 update 周期没收到新帧就判掉线。
+        // 不能用"本周期有没有新帧"来判断 —— CAN 帧异步到达，和 1 kHz 的 tick
+        // 不会精确对齐，那样 online 会在 0/1 之间抖动，导致控制器反复失能/使能。
+        // 1 kHz 下 100 ticks = 100 ms，足够容忍抖动，又能及时发现掉线。
+        const auto frames = received_frames_.load(std::memory_order_relaxed);
+        if (frames != last_received_frames_) {
+            last_received_frames_ = frames;
+            ticks_since_frame_ = 0;
+        } else if (ticks_since_frame_ < kOnlineTimeoutTicks) {
+            ticks_since_frame_++;
+        }
+        *online_ = ticks_since_frame_ < kOnlineTimeoutTicks;
+
         auto feedback =
             std::bit_cast<LKMotorFeedback>(can_result_.load(std::memory_order::relaxed));
         int raw_angle = feedback.encoder;
@@ -356,6 +383,13 @@ private:
     Component::OutputInterface<double> rated_torque_;
 
     Component::OutputInterface<int> raw_angle_;
+    Component::OutputInterface<bool> online_;
+
+    static constexpr uint32_t kOnlineTimeoutTicks = 100; // 1 kHz 下 = 100 ms
+
+    std::atomic<uint32_t> received_frames_{0};
+    uint32_t last_received_frames_ = 0;
+    uint32_t ticks_since_frame_ = kOnlineTimeoutTicks;   // 上电默认离线，收到第一帧才在线
     Component::OutputInterface<double> angle_;
     Component::OutputInterface<double> velocity_;
     Component::OutputInterface<double> torque_;

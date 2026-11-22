@@ -72,6 +72,7 @@ public:
         status_component.register_output(name_prefix + "/angle", angle_, 0.0);
         status_component.register_output(name_prefix + "/velocity", velocity_, 0.0);
         status_component.register_output(name_prefix + "/torque", torque_, 0.0);
+        status_component.register_output(name_prefix + "/online", online_, false);
 
         status_component.register_output(name_prefix + "/motor", motor_, this);
 
@@ -135,9 +136,21 @@ public:
         if (can_data.size() != sizeof(CanPacket8)) [[unlikely]]
             return;
         can_data_.store(CanPacket8{can_data}, std::memory_order::relaxed);
+        received_frames_.fetch_add(1, std::memory_order_relaxed);
     }
 
     void update() {
+        // online：超过 kOnlineTimeoutTicks 个 update 周期没收到新帧就判掉线。
+        // 不能用"本周期有没有新帧"，CAN 帧异步到达会和 1 kHz 的 tick 错拍，导致抖动。
+        const auto frames = received_frames_.load(std::memory_order_relaxed);
+        if (frames != last_received_frames_) {
+            last_received_frames_ = frames;
+            ticks_since_frame_ = 0;
+        } else if (ticks_since_frame_ < kOnlineTimeoutTicks) {
+            ticks_since_frame_++;
+        }
+        *online_ = ticks_since_frame_ < kOnlineTimeoutTicks;
+
         auto feedback = std::bit_cast<DjiMotorFeedback>(can_data_.load(std::memory_order::relaxed));
         int raw_angle = feedback.angle;
 
@@ -226,6 +239,12 @@ private:
     Component::OutputInterface<double> angle_;
     Component::OutputInterface<double> velocity_;
     Component::OutputInterface<double> torque_;
+    Component::OutputInterface<bool> online_;
+
+    static constexpr uint32_t kOnlineTimeoutTicks = 100; // 1 kHz 下 = 100 ms
+    std::atomic<uint32_t> received_frames_{0};
+    uint32_t last_received_frames_ = 0;
+    uint32_t ticks_since_frame_ = kOnlineTimeoutTicks;
 
     Component::OutputInterface<DjiMotor*> motor_;
 

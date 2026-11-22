@@ -268,6 +268,12 @@ private:
 
         const auto now = std::chrono::high_resolution_clock::now();
         *robot_shoot_timestamp_ = std::chrono::duration<double>(now.time_since_epoch()).count();
+
+        RCLCPP_INFO(
+            logger_, "[shoot] #%d speed=%.3f type=%u num=%u freq=%u", ++shoot_frame_count_,
+            static_cast<double>(data.initial_speed), static_cast<unsigned>(data.bullet_type),
+            static_cast<unsigned>(data.shooter_number),
+            static_cast<unsigned>(data.launching_frequency));
     }
 
     void update_bullet_allowance() {
@@ -387,6 +393,7 @@ private:
 
     OutputInterface<float> robot_initial_speed_;
     OutputInterface<double> robot_shoot_timestamp_;
+    int shoot_frame_count_ = 0; // 诊断：收到的 0x0207 帧计数
 
     OutputInterface<double> map_command_target_position_x_;
     OutputInterface<double> map_command_target_position_y_;
