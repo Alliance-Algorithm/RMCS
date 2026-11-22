@@ -1,46 +1,90 @@
+# =============================================================================
+# 自瞄视觉配置：相机 -> AutoAimComponent -> /auto_aim/*
+#
+# 本文件不包含机械臂 ArmVisual / MoveIt / TEST 硬件，可在 RMCS_WITH_ARM=OFF
+# 的构建下直接运行。
+#
+# 链路：
+#   Hik 相机
+#     -> AutoAimCapturerComponent
+#        /gimbal/auto_aim/camera_frame (rmcs_msgs::CameraFrame)
+#     -> AutoAimComponent
+#        /auto_aim/should_control
+#        /auto_aim/should_shoot
+#        /auto_aim/control_direction
+#        /auto_aim/robot_center ...
+#     -> AutoAimRecorderComponent（按需录制原始 Bayer + CSV）
+#
+# 注意：
+#   1. 本文件仅包含纯视觉自瞄链路（不带硬件与云台/拨弹控制），用于单独验证相机与
+#      /auto_aim/* 输出；完整闭环台架联调请使用 auto_aim_test.yaml。
+#   2. 没有 /remote/switch/right、/remote/mouse 等遥控输入时，自瞄的
+#      track_intent 为 false：检测和可视化正常，但不会锁定/输出跟踪目标。
+#      需要闭环或遥控输入时请直接使用 auto_aim_test.yaml（AutoAimTest 硬件组件）
+#      或实车配置。
+#   3. 没有 /gimbal/auto_aim/imu_snapshot 时，相机帧的姿态是 Identity。
+#      仅验证检测可以；实际瞄准需要 IMU 快照（或硬同步 exposure signal）。
+# =============================================================================
+
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
     components:
-
-      # - rmcs_core::hardware::TEST ->test
-
-      # - rmcs::AutoAimPlayerComponent -> auto_aim_player
-      # - rmcs::AutoAimVideoPlayerComponent -> auto_aim_video_player
-      # - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
-      - rmcs_core::controller::arm::ArmVisual -> arm_visual
-
-      # - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
-      # - rmcs::AutoAimComponent -> auto_aim_component
-
-test:
-  ros__parameters:
-    board_serial_arm_board: "D4-2418-9DD3-9A8B-B5BD-DF64-CE71"
-
-arm_visual:
-  ros__parameters:
-    action_profile: lunar_rover
+      - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
+      - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
+      - rmcs::AutoAimComponent -> auto_aim_component
 
 auto_aim_capturer:
   ros__parameters:
+    # 空字符串 = 自动选择第一台可用海康相机
     camera_name: ""
     exposure_us: 4000.0
     gain: 8.0
-    framerate: 120.0
+    framerate: 60.0
     invert_image: false
     rls_tau_sec: 10.0
+    # 台架先用自由采集；相机曝光信号接到板子后再改 true
     use_hardware_sync: false
     delay_ms: 6.5
 
+    frame_topic: "/gimbal/auto_aim/camera_frame"
+    exposure_signal_topic: "/gimbal/auto_aim/exposure_signal"
+    # 没有 IMU 时留空：帧姿态为 Identity，角速度为 0
+    imu_snapshot_topic: ""
+
+auto_aim_recorder:
+  ros__parameters:
+    output_path: "/workspaces/RMCS/bags/autoaim"
+    queue_depth: 16
+    flush_every_n_frames: 64
+    max_duration_seconds: 20
+    max_videos_size_gb: 2.0
+    # true = /auto_aim/should_control 为真时自动录制，之后 2 秒无跟踪则停止
+    auto_record: true
+
 auto_aim_component:
   ros__parameters:
+    # WARN: 裁判系统缺席时强行绑定阵营。red = 我们是红方，检测蓝方目标；
+    #       如果靶车是红方装甲板，请改成 "blue"。严禁比赛时启用。
     dangerous_fallback: "red"
+
+    # false = 自瞄判定可打就直接开火；true = 还需要鼠标左键/左拨杆 DOWN
     manual_shoot: false
-    enable_rune: true
-    track_ids: [HERO, ENGINEER, INFANTRY_3, INFANTRY_4, SENTRY, OUTPOST]
-    camera_translation: [0., 0., 0.]
+
+    # 发弹台架先不开能量机关
+    enable_rune: false
+    default_attack_rune: false
+
+    # FULL = 全部兵种；也可以写
+    # [HERO, ENGINEER, INFANTRY_3, INFANTRY_4, SENTRY, OUTPOST]
+    track_ids: [FULL]
+
+    # 相机相对 PitchLink 的平移外参（米），装配不引入旋转。
+    # 目前是占位值，接入实际云台后必须按机械图/标定结果修改。
+    camera_translation: [0.0, 0.0, 0.0]
 
     fire_control:
+      # 42mm 的实测弹速和发弹延迟需要重新标定；先沿用现有默认值。
       bullet_speed: 22.5
       shoot_delay: 0.0
       offset_yaw: 0.0

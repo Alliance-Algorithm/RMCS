@@ -1,52 +1,287 @@
+# =============================================================================
+# 台架自瞄与发射联调配置
+# 使用方法：set-robot auto_aim_test && launch-rmcs
+# =============================================================================
+
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
     components:
-      # - rmcs::AutoAimPlayerComponent -> auto_aim_player
-      - rmcs::AutoAimVideoPlayerComponent -> auto_aim_video_player
-      # - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
+      - rmcs_core::hardware::AutoAimTest -> auto_aim_hardware
+      - rmcs_core::referee::Status -> referee_status
+
+      - rmcs_core::controller::shooting::FrictionWheelController -> friction_wheel_controller
+      - rmcs_core::controller::shooting::BulletFeederController42mm -> bullet_feeder_42mm
+      - rmcs_core::controller::shooting::HeatController -> heat_controller
+      - rmcs_core::controller::shooting::GripperKnobController -> gripper_knob
+      - rmcs_core::controller::gimbal::GimbalPositionController -> gimbal_position
+
+      - rmcs_core::controller::pid::PidController -> friction_upper_pid
+      - rmcs_core::controller::pid::PidController -> friction_left_pid
+      - rmcs_core::controller::pid::PidController -> friction_right_pid
+
+      - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
+      - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
       - rmcs::AutoAimComponent -> auto_aim_component
 
-auto_aim_player:
-  ros__parameters:
-    input_path: "/workspaces/data/autoaim/robot/blue_fast_track/"
-    loop_play: true
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
+      # 需要用 RViz / Foxglove 看最小 TF 树（yaw_link -> pitch_link -> odom_imu）时取消注释
+      # - rmcs_core::broadcaster::TfBroadcaster -> tf_broadcaster
 
-auto_aim_video_player:
+auto_aim_hardware:
   ros__parameters:
-    input_path: "/workspaces/data/autoaim/静止看前哨站.avi"
+    board_serial_lite_board: ""
+    muzzle_speed_min_change: 0.001
+
+    yaw_encoder_zero_point: 40666
+    pitch_encoder_zero_point: 23829
+    yaw_reversed: false
+    pitch_reversed: false
+
+    # Lite 板 IMU 相对 PitchLink 的安装姿态 [roll, pitch, yaw]（弧度，内旋 ZYX）
+    # 基准 PitchLink：+X 枪口前向，+Y 左侧，+Z 上方；标定确认各轴角速度正负一致后再开启 IMU 速度环
+    imu_rpy: [0.0, 0.0, 3.1415926]
+    # 相机硬同步触发信号连接的 Lite 板 GPIO："uart1_tx" | "uart1_rx" | "none"（注意 uart0 已被裁判系统占用）
+    exposure_sync_gpio: "uart1_tx"
+
+bullet_feeder_42mm:
+  ros__parameters:
+    velocity_kp: 2.5
+    velocity_ki: 0.0
+    velocity_kd: 0.0
+    velocity_integral_max: 4.5
+    velocity_integral_min: -4.5
+    angle_kp: 10.0
+    angle_ki: 0.0
+    angle_kd: 0.0
+    # 误差累计限幅：积分出力上限 = angle_ki * angle_integral_max (rad/s)
+    angle_integral_max: 300.0
+    angle_integral_min: -300.0
+    feed_velocity_max: 6.0
+    compress_velocity_max: 4.0
+    torque_limit: 30.0
+    torque_stall_ms: 500.0
+    stage_timeout_ms: 1000.0
+
+    eject_distance_bullets: 1.0
+    eject_velocity_max: 3.0
+    eject_timeout_ms: 2000.0
+    velocity_filter_hz: 20.0
+    compressed_zero_point: 0.58
+    angle_per_bullet: 1.0471975512
+    feed_log_period_ms: 0.0
+    ignore_heat_limit: true
+    # false = 仅手动（左键/左拨杆 DOWN）触发拨弹；确认自瞄跟随与弹道安全后再改 true 允许 /auto_aim/should_shoot 自动激发
+    auto_aim_shoot_enable: true
+    # /auto_aim/should_shoot 需连续保持 true 达到该时长（ms）后才确认自动拨弹，用于过滤瞬时抖动窗口
+    auto_aim_shoot_hold_ms: 20.0
+    # 独立播报 /auto_aim/should_shoot 上升沿/下降沿与高低电平持续时长，与 feed_log_period_ms 解耦
+    should_shoot_log_enable: true
+
+friction_wheel_controller:
+  ros__parameters:
+    friction_wheels:
+      - /shooting/friction_motor/upper
+      - /shooting/friction_motor/left
+      - /shooting/friction_motor/right
+    friction_velocities: [450.0, 450.0, 450.0]
+    friction_soft_start_stop_time: 1.0
+
+heat_controller:
+  ros__parameters:
+    heat_per_shot: 1
+    reserved_heat: 0
+
+gripper_knob:
+  ros__parameters:
+    close_torque: 0.15
+    open_torque: -0.15
+    stall_angle: 0.3
+    stall_ticks: 250
+    knob_deadzone: 0.7
+
+gimbal_position:
+  ros__parameters:
+    yaw_min_angle: -0.71
+    yaw_max_angle: 0.70
+    pitch_min_angle: -0.55
+    pitch_max_angle: 0.15
+    enable_tolerance: 0.1
+
+    yaw_step: 0.0015
+    pitch_step: 0.0015
+
+    yaw_angle_kp: 20.0
+    yaw_angle_ki: 0.0001
+    yaw_angle_kd: 0.0
+
+    pitch_angle_kp: 20.0
+    pitch_angle_ki: 0.01
+    pitch_angle_kd: 0.0
+
+    yaw_target_velocity_ff_gain: 0.0
+    pitch_target_velocity_ff_gain: 0.0
+
+    yaw_max_velocity: 3.0
+    pitch_max_velocity: 5.0
+
+    yaw_velocity_kp: 5.0
+    yaw_velocity_ki: 0.00
+    yaw_velocity_kd: 0.0
+
+    pitch_velocity_kp: 2.5
+    pitch_velocity_ki: 0.0
+    pitch_velocity_kd: 0.0
+
+    pitch_log_period_ms: 0.0
+    yaw_log_period_ms: 0.0
+
+    yaw_velocity_filter_alpha: 0.25
+    pitch_velocity_filter_alpha: 0.25
+    # 标定好 auto_aim_hardware.imu_rpy 并确认 /gimbal/*/velocity_imu 正负方向后，再改为 true 启用陀螺仪速度反馈
+    yaw_use_imu_velocity: true
+    pitch_use_imu_velocity: true
+
+    yaw_max_torque: 20.0
+    pitch_max_torque: 25.0
+    yaw_max_total_torque: 20.0
+    yaw_friction_comp: 2.5
+    yaw_friction_comp_deadband: 0.15
+
+    # Pitch 轴重力前馈补偿：total_torque += pitch_gravity_comp * cos(pitch_angle)
+    pitch_gravity_comp: -11.5
+
+friction_upper_pid:
+  ros__parameters:
+    measurement: /shooting/friction_motor/upper/velocity
+    setpoint: /shooting/friction_motor/upper/control_velocity
+    control: /shooting/friction_motor/upper/control_torque
+    kp: 0.003436926
+    ki: 0.0
+    kd: 0.009373434
+    output_min: -0.30
+    output_max: 0.30
+
+friction_left_pid:
+  ros__parameters:
+    measurement: /shooting/friction_motor/left/velocity
+    setpoint: /shooting/friction_motor/left/control_velocity
+    control: /shooting/friction_motor/left/control_torque
+    kp: 0.003436926
+    ki: 0.0
+    kd: 0.009373434
+    output_min: -0.30
+    output_max: 0.30
+
+friction_right_pid:
+  ros__parameters:
+    measurement: /shooting/friction_motor/right/velocity
+    setpoint: /shooting/friction_motor/right/control_velocity
+    control: /shooting/friction_motor/right/control_torque
+    kp: 0.003436926
+    ki: 0.0
+    kd: 0.009373434
+    output_min: -0.30
+    output_max: 0.30
+
+auto_aim_capturer:
+  ros__parameters:
+    # 空字符串 = 自动选择第一台可用海康相机（参数对齐上游英雄 steering-hero-little-six-friction.yaml）
+    camera_name: ""
+    exposure_us: 2000.0
+    gain: 4.0
     framerate: 80.0
-    loop_play: true
+    invert_image: false
+    rls_tau_sec: 10.0
+    # 台架先用自由采集；相机曝光触发线接到 Lite 板后再改 true 并同步调整 rls_tau_sec
+    use_hardware_sync: false
+    delay_ms: 6.5
+
+    frame_topic: "/gimbal/auto_aim/camera_frame"
+    exposure_signal_topic: "/gimbal/auto_aim/exposure_signal"
+    imu_snapshot_topic: "/gimbal/auto_aim/imu_snapshot"
 
 auto_aim_recorder:
   ros__parameters:
-    output_path: "/tmp/autoaim/records"
+    output_path: "/workspaces/RMCS/bags/autoaim"
     queue_depth: 16
     flush_every_n_frames: 64
-    max_duration_seconds: 0
-    max_videos_size_gb: 0.0
+    max_duration_seconds: 20
+    max_videos_size_gb: 2.0
+    # true = /auto_aim/should_control 为真时自动录制，之后 2 秒无跟踪则停止
     auto_record: false
 
 auto_aim_component:
   ros__parameters:
-    dangerous_fallback: "red"
+    # WARN: 裁判系统缺席时强行绑定阵营。red = 我们是红方，检测蓝方目标；
+    #       如果靶车是红方装甲板，请改成 "blue"。严禁比赛时启用。
+    #       TODO: 当前启用了 referee_status 注册 /referee/id，导致 AutoAimComponent 中
+    #             robot_id.ready() 恒为 true 而跳过 dangerous_fallback；未收到裁判系统 0x0201
+    #             时回落到 rmcs_auto_aim_v2/config/config.yaml 的 fallback_color: BLUE（仅锁蓝方）。
+    dangerous_fallback: "blue"
+
+    # false = 自瞄判定可打即输出 should_shoot=true；true = 需同时按下左键/左拨杆 DOWN
     manual_shoot: false
-    enable_rune: true
-    track_ids: [HERO, ENGINEER, INFANTRY_3, INFANTRY_4, SENTRY, OUTPOST]
-    camera_translation: [0., 0., 0.]
+
+    # 发弹台架先不开能量机关
+    enable_rune: false
+    default_attack_rune: false
+
+    # FULL = 全部兵种；也可以写 [HERO, ENGINEER, INFANTRY_3, INFANTRY_4, SENTRY, OUTPOST]
+    track_ids: [FULL]
+
+    # 相机相对 PitchLink（默认即弹道发射原点）的平移外参 [dx, dy, dz]（米），装配不引入旋转。
+    # +X 枪口前向，+Y 左侧，+Z 上方；务必按实际结构标定测量后替换占位值。
+    camera_translation: [0.01, 0.08, 0.10]
 
     fire_control:
-      bullet_speed: 22.5
-      shoot_delay: 0.0
-      offset_yaw: 0.0
-      offset_pitch: 0.0
-      attack_window: 60.0
+      # 42mm 实测弹速（m/s）与发弹延迟（s）需在台架实测标定后更新
+      bullet_speed: 15.8
+      shoot_delay: 0.07
+      # 42mm 大弹丸典型阻力系数 (m^-1)，不配置时兼容默认 0.003
+      air_resistance: 0.008
+      offset_yaw: 3.3
+      offset_pitch: -0.3
+      attack_window: 70.0
       degraded_angle_speed: 12.0
       window_redundancy: 0.8
       window_hysteresis: 0.2
       attack_preaim: false
       require_stable_command: true
       yaw_tolerance: 0.07
-      pitch_tolerance: 0.04
+      pitch_tolerance: 0.05
       rune_idle_duration: 0.4
       rune_shoot_duration: 0.2
+
+value_broadcaster:
+  ros__parameters:
+    forward_list:
+      # 三个摩擦轮：速度 + 力矩
+      - /shooting/friction_motor/upper/velocity
+      - /shooting/friction_motor/upper/torque
+      - /shooting/friction_motor/left/velocity
+      - /shooting/friction_motor/left/torque
+      - /shooting/friction_motor/right/velocity
+      - /shooting/friction_motor/right/torque
+      # 摩擦轮状态
+      - /gimbal/friction_ready
+      - /gimbal/friction_jammed
+      # 拨弹：角度 + 速度 + 力矩 + 指令力矩
+      - /gimbal/bullet_feeder/angle
+      - /gimbal/bullet_feeder/velocity
+      - /gimbal/bullet_feeder/torque
+      - /gimbal/bullet_feeder/control_torque
+      - /gimbal/bullet_feeder/online
+      # 弹速
+      - /shooting/muzzle_speed
+      # 标定与联调常用观察量（不需要时可按需注释以减少话题开销）
+      - /gimbal/yaw/velocity_imu
+      - /gimbal/pitch/velocity_imu
+      - /gimbal/yaw/raw_angle
+      - /gimbal/pitch/raw_angle
+      - /gimbal/yaw/angle
+      - /gimbal/pitch/angle
+      - /gimbal/yaw/control_angle
+      - /gimbal/pitch/control_angle
+      - /auto_aim/should_control
+      - /auto_aim/should_shoot
