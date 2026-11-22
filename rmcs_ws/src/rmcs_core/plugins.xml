@@ -32,6 +32,9 @@
   <class type="rmcs_core::broadcaster::ValueBroadcaster" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
+  <class type="rmcs_core::broadcaster::TfBroadcaster" base_class_type="rmcs_executor::Component">
+    <description>Broadcasts fast_tf links to ROS /tf.</description>
+  </class>
   <class type="rmcs_core::hardware::cboard::Command" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
@@ -71,8 +74,8 @@
   <class type="rmcs_core::hardware::TEST" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
-  <class type="rmcs_core::hardware::ShootingTest" base_class_type="rmcs_executor::Component">
-    <description>Lite-board shooting test with three friction wheels, LK feeder and stall-detected muzzle lock.</description>
+  <class type="rmcs_core::hardware::AutoAimTest" base_class_type="rmcs_executor::Component">
+    <description>Lite-board auto-aim shooting bench with IMU EKF, minimal TF, three friction wheels, LK feeder and two-axis gimbal.</description>
   </class>
   <class type="rmcs_core::controller::shooting::FrictionWheelController" base_class_type="rmcs_executor::Component">
     <description>Friction wheel soft start/stop, jam and bullet-fired detection.</description>
@@ -88,5 +91,8 @@
   </class>
   <class type="rmcs_core::controller::shooting::HeatController" base_class_type="rmcs_executor::Component">
     <description>Heat allowance derived from referee cooling and heat limit.</description>
+  </class>
+  <class type="rmcs_core::controller::gimbal::GimbalPositionController" base_class_type="rmcs_executor::Component">
+    <description>Cascaded position/velocity servo for the two-axis launcher (yaw + pitch).</description>
   </class>
 </library>

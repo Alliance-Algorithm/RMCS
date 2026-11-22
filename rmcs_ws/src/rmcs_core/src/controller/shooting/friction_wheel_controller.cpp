@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <string>
+#include <vector>
 
 #include <eigen3/Eigen/Dense>
 #include <fmt/chrono.h>
@@ -43,6 +44,7 @@ public:
                 "Empty array error: 'friction_wheels' and 'friction_velocities' cannot be empty!");
 
         friction_count_ = friction_wheels.size();
+        friction_names_ = friction_wheels;
         friction_working_velocities_ = std::make_unique<double[]>(friction_count_);
         friction_velocities_ = std::make_unique<InputInterface<double>[]>(friction_count_);
         friction_working_velocity_outputs_ =
@@ -84,6 +86,7 @@ public:
             if ((!last_keyboard_.v && keyboard.v)
                 || (last_switch_left_ == Switch::MIDDLE && switch_left == Switch::UP)) {
                 friction_enabled_ = !friction_enabled_;
+                RCLCPP_INFO(logger_, "Friction %s", friction_enabled_ ? "enabled" : "disabled");
             }
 
             update_friction_velocities();
@@ -102,6 +105,8 @@ public:
 private:
     void reset_all_controls() {
         friction_enabled_ = false;
+        friction_faulty_count_ = 0;
+        friction_ready_logged_ = false;
 
         last_primary_friction_velocity_ = nan_;
         primary_friction_velocity_decrease_integral_ = 0;
@@ -140,15 +145,27 @@ private:
     void update_friction_status() {
         *friction_ready_ = *friction_jammed_ = *bullet_fired_ = false;
 
-        if (!friction_enabled_)
+        if (!friction_enabled_) {
+            friction_faulty_count_ = 0;
+            friction_ready_logged_ = false;
             return;
+        }
         if (friction_soft_start_stop_percentage_ < 1.0)
             return;
 
         if (detect_friction_faulty()) {
             if (friction_faulty_count_ == 200) {
                 friction_enabled_ = false;
+                friction_ready_logged_ = false;
                 *friction_jammed_ = true;
+
+                // 播报每个轮子的实测/目标速度，直接定位是哪一轮拖后腿。
+                std::string detail;
+                for (size_t i = 0; i < friction_count_; i++)
+                    detail += fmt::format(
+                        " {}={:.1f}/{:.1f}", friction_names_[i], *friction_velocities_[i],
+                        *friction_control_velocities_[i]);
+                RCLCPP_WARN(logger_, "Friction Jammed! measured/target:%s", detail.c_str());
             } else {
                 friction_faulty_count_++;
                 *friction_ready_ = true;
@@ -156,6 +173,14 @@ private:
             return;
         }
 
+        friction_faulty_count_ = 0;
+        if (!friction_ready_logged_) {
+            std::string detail;
+            for (size_t i = 0; i < friction_count_; i++)
+                detail += fmt::format(" {}={:.1f}", friction_names_[i], *friction_velocities_[i]);
+            RCLCPP_INFO(logger_, "Friction ready:%s", detail.c_str());
+            friction_ready_logged_ = true;
+        }
         *friction_ready_ = true;
         *bullet_fired_ = detect_bullet_fire();
     }
@@ -205,6 +230,7 @@ private:
     rmcs_msgs::Keyboard last_keyboard_ = rmcs_msgs::Keyboard::zero();
 
     size_t friction_count_;
+    std::vector<std::string> friction_names_;
 
     std::unique_ptr<double[]> friction_working_velocities_;
 
@@ -220,6 +246,7 @@ private:
     OutputInterface<bool> friction_ready_;
 
     int friction_faulty_count_ = 0;
+    bool friction_ready_logged_ = false;
     OutputInterface<bool> friction_jammed_;
 
     double last_primary_friction_velocity_ = nan_;
