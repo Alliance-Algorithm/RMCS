@@ -60,6 +60,14 @@ value_broadcaster:
     forward_list:
       - /gimbal/yaw/control_torque
       - /gimbal/yaw/velocity_imu
+      # pitch 目标/实际/力矩/速度
+      - /gimbal/pitch/angle
+      - /gimbal/pitch/angle_signed
+      - /gimbal/pitch/velocity_imu
+      - /gimbal/pitch/control_angle
+      - /gimbal/pitch/control_torque
+      - /gimbal/pitch/control_velocity
+      - /gimbal/pitch/control_angle_error
       # 底盘跟随双环
       - /chassis/follow/angle_target
       - /chassis/follow/angle_actual
@@ -96,10 +104,10 @@ auto_aim_component:
     enable_rune: true
     camera_translation: [0.058, -0.08, 0.0]
     fire_control:
-      bullet_speed: 22.0
+      bullet_speed: 21.5
       shoot_delay: 0.05
-      offset_yaw: +0.8
-      offset_pitch: -0.5
+      offset_yaw: +1.0
+      offset_pitch: -1.5
       attack_window: 120.0
       degraded_angle_speed: 12.0
       window_redundancy: 0.4
