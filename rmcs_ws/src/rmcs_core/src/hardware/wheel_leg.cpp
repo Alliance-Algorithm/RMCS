@@ -32,6 +32,7 @@
 
 #include "hardware/device/bmi088_ekf.hpp"
 #include "hardware/device/board_clock_lifter.hpp"
+#include "hardware/device/buffercap.hpp"
 #include "hardware/device/can_packet.hpp"
 #include "hardware/device/dji_motor.hpp"
 #include "hardware/device/dm_motor.hpp"
@@ -98,6 +99,7 @@ private:
             , gimbal_yaw_motor_(wheel_leg, command, "/gimbal/yaw")
             , gimbal_bullet_feeder_(wheel_leg, command, "/gimbal/bullet_feeder")
             , supercap_(wheel_leg, command)
+            , buffercap_(wheel_leg)
             , left_tof_(wheel_leg, "/chassis/tof/left")
             , right_tof_(wheel_leg, "/chassis/tof/right")
             , bmi088_(
@@ -222,6 +224,7 @@ private:
                 gimbal_yaw_motor_.angle());
             gimbal_bullet_feeder_.update_status();
             supercap_.update_status();
+            buffercap_.update_status();
             left_tof_.update_status();
             right_tof_.update_status();
             // RemoteControl disables the timeout of a lone DR16; re-enable it before each update
@@ -322,6 +325,8 @@ private:
                     gimbal_bullet_feeder_.store_status(data.can_data);
                 else if (can_id == 0x300)
                     supercap_.store_status(data.can_data);
+                else if (can_id == 0x182)
+                    buffercap_.store_status(data.can_data);
                 monitor_.tick("Chassis::Can0", can_id);
             } else if (can == Spec::kCans.kCan1) {
                 if (can_id == chassis_left_hip_motor_.master_id()) {
@@ -425,6 +430,7 @@ private:
         device::LkMotor gimbal_yaw_motor_;
         device::DjiMotor gimbal_bullet_feeder_;
         device::Supercap supercap_;
+        device::Buffercap buffercap_;
         device::Tof left_tof_, right_tof_;
         device::Dr16 dr16_;
 

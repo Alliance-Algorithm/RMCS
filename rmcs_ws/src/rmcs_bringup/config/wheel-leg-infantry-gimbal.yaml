@@ -248,6 +248,7 @@ value_broadcaster:
       - /gimbal/bullet_feeder/velocity
       - /gimbal/bullet_feeder/control_velocity
       - /chassis/voltage
+      - /chassis/buffercap/voltage
 
 value_collector:
   ros__parameters:
@@ -313,5 +314,6 @@ value_collector:
       - /gimbal/bullet_feeder/torque
       - /gimbal/bullet_feeder/control_torque
       - /chassis/voltage
+      - /chassis/buffercap/voltage
     write_interval: 1
     flush_interval: 1000

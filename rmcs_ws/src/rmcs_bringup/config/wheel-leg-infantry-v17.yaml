@@ -317,6 +317,7 @@ value_broadcaster:
       - /gimbal/bullet_feeder/velocity
       - /gimbal/bullet_feeder/control_velocity
       - /chassis/voltage
+      - /chassis/buffercap/voltage
 
 value_collector:
   ros__parameters:
@@ -384,3 +385,4 @@ value_collector:
       - /wheel_leg/right_wheel/torque
       - /wheel_leg/right_wheel/control_torque
       - /wheel_leg/right_wheel/feedback_steady_ns
+      - /chassis/buffercap/voltage
