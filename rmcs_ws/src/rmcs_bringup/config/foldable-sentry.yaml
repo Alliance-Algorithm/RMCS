@@ -55,8 +55,8 @@ foldable_sentry:
 auto_aim_capturer:
   ros__parameters:
     camera_name: ""
-    exposure_us: 2000.0
-    gain: 4.0
+    exposure_us: 250.0
+    gain: 6.0
     framerate: 120.0
     invert_image: true
     rls_tau_sec: 10.0
@@ -132,7 +132,7 @@ gimbal_controller:
 
     fold_ready_time: 0.05
     fold_velocity_tolerance: 0.4
-    fold_angle_tolerance: 0.4
+    fold_angle_tolerance: 0.2
 
     top_yaw_velocity_ff_gain: 0.0
     top_yaw_ff_cutoff_hz: 0.0
@@ -194,7 +194,6 @@ gimbal_controller:
     roll_velocity_integral_min: -2400.0
     roll_velocity_integral_max: 2400.0
 
-    # PID 输出限幅：角环输出为速度参考(rad/s)，速度环输出为关节力矩(N*m)。
     top_yaw_angle_output_min: -10.0
     top_yaw_angle_output_max: 10.0
     top_yaw_velocity_output_min: -4.5
@@ -253,7 +252,7 @@ top_yaw_sweep_controller:
 
 heat_controller:
   ros__parameters:
-    heat_per_shot: 1
+    heat_per_shot: 10000
     reserved_heat: 30000
 
 friction_wheel_controller:
