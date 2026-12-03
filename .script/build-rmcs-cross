@@ -17,6 +17,7 @@ EOF
 
 target_arch=""
 colcon_args=()
+cmake_args=()
 
 while (($# > 0)); do
     case "$1" in
@@ -36,6 +37,13 @@ while (($# > 0)); do
     -h | --help)
         usage
         exit 0
+        ;;
+    --cmake-args)
+        shift
+        while (($# > 0)) && [[ "$1" != --* ]]; do
+            cmake_args+=("$1")
+            shift
+        done
         ;;
     *)
         colcon_args+=("$1")
@@ -169,6 +177,7 @@ CLICOLOR_FORCE=1 NINJA_STATUS="" \
     "${colcon_args[@]}" \
     --cmake-args \
     "${openvino_args[@]}" \
+    "${cmake_args[@]}" \
     -DCMAKE_TOOLCHAIN_FILE="${toolchain_file}" \
     -DRMCS_TARGET_ARCH="${RMCS_TARGET_ARCH}" \
     -DRMCS_SYSROOT="${RMCS_SYSROOT}" \

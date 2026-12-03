@@ -1,0 +1,30 @@
+#!/bin/bash
+# Run in rmcs-develop-full. Install a pinned Linux/aarch64 QNN-enabled ORT SDK.
+set -euo pipefail
+version=1.23.2
+sysroot="${RMCS_SYSROOT:-/opt/sysroots/arm64}"
+cache="${RMCS_PATH:-/workspaces/RMCS}/.cache/onnxruntime-qnn"
+mkdir -p "$cache/include" "$cache/lib"
+for header in onnxruntime_c_api.h onnxruntime_cxx_api.h onnxruntime_cxx_inline.h onnxruntime_float16.h onnxruntime_ep_c_api.h; do
+    if [[ ! -s "$cache/include/$header" ]]; then
+        curl -fL --retry 2 "https://cdn.jsdelivr.net/gh/microsoft/onnxruntime@v${version}/include/onnxruntime/core/session/$header" -o "$cache/include/$header"
+    fi
+done
+if [[ ! -s "$cache/lib/libonnxruntime.so.$version" ]]; then
+    wheel="$cache/onnxruntime_qnn-${version}-cp312-cp312-linux_aarch64.whl"
+    curl -fL --retry 2 "https://github.com/ZIFENG278/onnxruntime/releases/download/v${version}/$(basename "$wheel")" -o "$wheel"
+    python3 - "$wheel" "$cache/lib" <<'PY'
+import pathlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    for name in wheel.namelist():
+        base = pathlib.Path(name).name
+        if base.startswith('libonnxruntime') and '.so' in base:
+            (pathlib.Path(sys.argv[2]) / base).write_bytes(wheel.read(name))
+PY
+fi
+readelf -h "$cache/lib/libonnxruntime.so.$version" | grep -q 'Machine:.*AArch64'
+ln -sfn "libonnxruntime.so.$version" "$cache/lib/libonnxruntime.so"
+ln -sfn "libonnxruntime.so.$version" "$cache/lib/libonnxruntime.so.1"
+sudo mkdir -p "$sysroot/opt/onnxruntime-qnn"
+sudo cp -a "$cache/include" "$cache/lib" "$sysroot/opt/onnxruntime-qnn/"
+echo "QNN ONNX Runtime $version ready: $sysroot/opt/onnxruntime-qnn"

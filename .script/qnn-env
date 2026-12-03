@@ -1,0 +1,4 @@
+# Source after mounting a selective copy of the board's QNN/FastRPC libraries.
+# Do not put the host's complete libc/OpenCV directory on the search path.
+export LD_LIBRARY_PATH="${RMCS_QNN_LIB_DIR:-/opt/qnn-host/lib}:${LD_LIBRARY_PATH:-}"
+export ADSP_LIBRARY_PATH='/usr/share/qcom/qcm6490/Thundercomm/RB3gen2/dsp/cdsp;/usr/share/qcom/qcs6490/radxa/dragon-q6a/dsp/cdsp'

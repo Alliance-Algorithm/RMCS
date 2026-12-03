@@ -48,6 +48,10 @@ else()
 endif()
 
 set(CMAKE_SYSROOT "${RMCS_SYSROOT}")
+# Debian alternatives use absolute symlinks which escape a copied sysroot.
+# Resolve BLAS/LAPACK dependencies through their real target-side directories.
+set(CMAKE_EXE_LINKER_FLAGS_INIT
+  "-Wl,-rpath-link,${RMCS_SYSROOT}/usr/lib/${RMCS_TARGET_TRIPLET}/blas -Wl,-rpath-link,${RMCS_SYSROOT}/usr/lib/${RMCS_TARGET_TRIPLET}/lapack")
 set(_rmcs_find_root_path "${RMCS_SYSROOT}")
 foreach(_rmcs_prefix_env IN ITEMS AMENT_PREFIX_PATH CMAKE_PREFIX_PATH)
   if(DEFINED ENV{${_rmcs_prefix_env}} AND NOT "$ENV{${_rmcs_prefix_env}}" STREQUAL "")

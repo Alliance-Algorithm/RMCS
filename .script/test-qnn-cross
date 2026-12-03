@@ -1,0 +1,30 @@
+#!/bin/bash
+# Run ON THE Q6A host. Offline only: no RMCS hardware/control components loaded.
+set -euo pipefail
+if (($# != 2)); then
+    echo "Usage: bash test-qnn-cross /path/to/install-cross-arm64 /path/to/test.jpg" >&2
+    exit 2
+fi
+install_dir="$(realpath "$1")"
+image="$(realpath "$2")"
+libs="${RMCS_QNN_LIB_DIR:-$HOME/.cache/rmcs-qnn-libs}"
+mkdir -p "$libs"
+cp -L /usr/lib/libQnn*.so /usr/lib/aarch64-linux-gnu/libcdsprpc.so* \
+    /usr/lib/aarch64-linux-gnu/libyaml-0.so.2* "$libs/"
+docker run --rm --privileged \
+    -v /dev:/dev -v /usr/lib/dsp:/usr/lib/dsp:ro \
+    -v /usr/share/qcom:/usr/share/qcom:ro \
+    -v "$libs:/opt/qnn-host/lib:ro" \
+    -v "$install_dir:/qnn-install:ro" -v "$image:/qnn-input.jpg:ro" \
+    -v "$PWD:/qnn-results" -w /qnn-results \
+    -e LD_LIBRARY_PATH=/opt/qnn-host/lib \
+    -e 'ADSP_LIBRARY_PATH=/usr/share/qcom/qcm6490/Thundercomm/RB3gen2/dsp/cdsp;/usr/share/qcom/qcs6490/radxa/dragon-q6a/dsp/cdsp' \
+    "${RMCS_RUNTIME_IMAGE:-qzhhhi/rmcs-runtime:latest-arm64}" bash -c '
+        set -e
+        source /opt/ros/jazzy/setup.bash
+        source /qnn-install/local_setup.bash
+        ros2 run rmcs_auto_aim_v2 qnn_detector_smoke \
+            /qnn-install/share/rmcs_auto_aim_v2/detector-qnn.yaml \
+            /qnn-install/share/rmcs_auto_aim_v2/shenzhen-0526-htp.w8a16.onnx \
+            /qnn-input.jpg
+    '
