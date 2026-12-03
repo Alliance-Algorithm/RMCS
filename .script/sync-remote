@@ -1,17 +1,21 @@
 #!/bin/python3
 
-import socket
-import selectors
+import argparse
+import fcntl
 import os
+import selectors
+import signal
+import socket
 import subprocess
+import sys
 
 from colorama import Fore, Style
 
 
 RMCS_PATH = os.getenv("RMCS_PATH") or "/workspaces/RMCS"
-SRC_DIR = os.path.join(RMCS_PATH, "rmcs_ws", "install")
 DST_DIR = "ssh://remote//rmcs_install"
 SOCKET_PATH = "/tmp/sync-remote"
+LOCK_PATH = SOCKET_PATH + ".lock"
 
 SYNC_FLAG = b"Nothing to do:"
 COLORED_SYNC_FLAG = (
@@ -19,39 +23,80 @@ COLORED_SYNC_FLAG = (
 )
 
 
-def create_process():
+def parse_args(cross=False):
+    parser = argparse.ArgumentParser(
+        description=(
+            "Mirror RMCS cross-build artifacts to the remote runtime container."
+            if cross
+            else "Mirror RMCS native-build artifacts to the remote runtime container."
+        ),
+        allow_abbrev=False,
+    )
+    if cross:
+        parser.add_argument(
+            "--target-arch",
+            choices=("arm64", "amd64"),
+            default="arm64",
+            help="cross-build target architecture (default: arm64)",
+        )
+    args = parser.parse_args()
+
+    directory = f"install-cross-{args.target_arch}" if cross else "install"
+    src_dir = os.path.abspath(os.path.join(RMCS_PATH, "rmcs_ws", directory))
+    if not os.path.isfile(os.path.join(src_dir, "local_setup.sh")):
+        parser.error(f"Install artifacts not found: {src_dir}. Build them before syncing.")
+    return src_dir
+
+
+def create_process(src_dir, initial):
+    # Hash changed paths so quick edits with the same size/mtime are detected.
     command = [
         "unison",
-        "-ignorearchives",
         "-auto",
         "-batch",
-        "-repeat",
-        "watch",
         "-times",
-        SRC_DIR,
+        src_dir,
         DST_DIR,
         "-force",
-        SRC_DIR,
+        src_dir,
         "-follow",
         "Name *",
+        "-fastcheck",
+        "false",
+        "-confirmbigdel=false",
+        f"-ignorearchives={'true' if initial else 'false'}",
     ]
-    pipe_r, pipe_w = os.pipe()
-    process = subprocess.Popen(
+    # Reconcile the actual contents before reusing archives in watch mode.
+    if not initial:
+        command.extend(["-repeat", "watch"])
+    return subprocess.Popen(
         command,
-        stdout=pipe_w,
-        stderr=pipe_w,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+        start_new_session=True,
     )
-    return process, pipe_r
 
 
 def create_server():
     if os.path.exists(SOCKET_PATH):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            try:
+                probe.connect(SOCKET_PATH)
+            except ConnectionRefusedError:
+                pass
+            else:
+                raise RuntimeError("Synchronization is already running. Stop it with Ctrl+C first.")
         os.remove(SOCKET_PATH)
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(SOCKET_PATH)
-    server.listen()
-    server.setblocking(False)
+    try:
+        server.bind(SOCKET_PATH)
+        server.listen()
+        server.setblocking(False)
+    except OSError:
+        server.close()
+        raise
 
     return server
 
@@ -59,25 +104,48 @@ def create_server():
 def finish_connection(conn: socket):
     try:
         conn.sendall(b"f")
-    except:
+    except OSError:
         pass
     finally:
         conn.close()
 
 
-def main():
+def stop_process(process):
+    if process is None:
+        return
+
+    def send_signal(signum):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
+    send_signal(signal.SIGINT)
+    try:
+        process.wait(timeout=5)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        send_signal(signal.SIGKILL)
+        process.wait()
+    finally:
+        process.stdout.close()
+
+
+def synchronize(src_dir):
     selector = selectors.DefaultSelector()
-
-    process, pipe_stdout = create_process()
-    selector.register(pipe_stdout, selectors.EVENT_READ, data=None)
-
-    server = create_server()
-    selector.register(server, selectors.EVENT_READ, data=None)
-
+    server = None
+    process = None
     clients = []
+    initial = True
     ready = False
+    output_buffer = b""
 
     try:
+        server = create_server()
+        selector.register(server, selectors.EVENT_READ)
+        print(f"> Syncing {src_dir} -> {DST_DIR}", flush=True)
+        process = create_process(src_dir, initial)
+        selector.register(process.stdout, selectors.EVENT_READ)
+
         while True:
             events = selector.select(timeout=1)
             for key, _ in events:
@@ -88,30 +156,65 @@ def main():
                     else:
                         clients.append(conn)
                 else:
-                    stdout = os.read(pipe_stdout, 1024)
-                    if stdout.startswith(SYNC_FLAG):
-                        ready = True
-                        stdout = COLORED_SYNC_FLAG + stdout[len(SYNC_FLAG) :]
-                        for conn in clients:
-                            finish_connection(conn)
-                        clients = []
-                    else:
+                    stdout = os.read(key.fd, 65536)
+                    if not stdout:
+                        selector.unregister(process.stdout)
+                        process.stdout.close()
+                        continue
+
+                    output_buffer += stdout
+                    lines = output_buffer.split(b"\n")
+                    output_buffer = lines.pop()
+                    for line in lines:
+                        if not initial and line.startswith(SYNC_FLAG):
+                            ready = True
+                            for conn in clients:
+                                finish_connection(conn)
+                            clients = []
+                        elif line.strip():
+                            ready = False
+                    if output_buffer.strip():
                         ready = False
-                    os.write(1, stdout)
-            if process.poll() is not None:
-                break
+                    os.write(1, stdout.replace(SYNC_FLAG, COLORED_SYNC_FLAG))
+
+            if process.poll() is not None and process.stdout.closed:
+                if process.returncode != 0 or not initial:
+                    return process.returncode
+                initial = False
+                ready = False
+                output_buffer = b""
+                process = create_process(src_dir, initial)
+                selector.register(process.stdout, selectors.EVENT_READ)
     except KeyboardInterrupt:
-        try:
-            process.wait()
-        except KeyboardInterrupt:
-            print("SIGINT sent twice, force quitting.")
-            process.kill()
+        return 130
     finally:
-        server.close()
-        selector.close()
-        if os.path.exists(SOCKET_PATH):
-            os.unlink(SOCKET_PATH)
+        try:
+            stop_process(process)
+        finally:
+            for conn in clients:
+                conn.close()
+            selector.close()
+            if server is not None:
+                server.close()
+                if os.path.exists(SOCKET_PATH):
+                    os.unlink(SOCKET_PATH)
+
+
+def main(cross=False):
+    src_dir = parse_args(cross)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        with open(LOCK_PATH, "a") as lock_file:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Synchronization is already running. Stop it with Ctrl+C first.", file=sys.stderr)
+                return 1
+            return synchronize(src_dir)
+    except (OSError, RuntimeError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

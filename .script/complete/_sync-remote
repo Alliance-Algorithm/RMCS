@@ -1,0 +1,4 @@
+#compdef sync-remote
+
+_arguments \
+  '(-h --help)'{-h,--help}'[Show usage]'

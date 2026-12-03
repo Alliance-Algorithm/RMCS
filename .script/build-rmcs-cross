@@ -144,6 +144,15 @@ export PKG_CONFIG_PATH=""
 export PKG_CONFIG_SYSROOT_DIR="${RMCS_SYSROOT}"
 export PKG_CONFIG_LIBDIR="${RMCS_SYSROOT}/usr/local/lib/${RMCS_TARGET_TRIPLET}/pkgconfig:${RMCS_SYSROOT}/usr/local/lib/pkgconfig:${RMCS_SYSROOT}/usr/local/share/pkgconfig:${RMCS_SYSROOT}/usr/lib/${RMCS_TARGET_TRIPLET}/pkgconfig:${RMCS_SYSROOT}/usr/lib/pkgconfig:${RMCS_SYSROOT}/usr/share/pkgconfig:${RMCS_SYSROOT}/lib/${RMCS_TARGET_TRIPLET}/pkgconfig:${RMCS_SYSROOT}/lib/pkgconfig:${RMCS_SYSROOT}/opt/ros/jazzy/lib/${RMCS_TARGET_TRIPLET}/pkgconfig:${RMCS_SYSROOT}/opt/ros/jazzy/lib/pkgconfig:${RMCS_SYSROOT}/opt/ros/jazzy/share/pkgconfig"
 
+# The arm64 sysroot ships OpenVINO from the official archive, whose cmake dir is
+# outside CMake's standard config search locations. Point find_package(OpenVINO)
+# at it explicitly; older images and the amd64 sysroot (apt layout) simply skip.
+openvino_dir="${RMCS_SYSROOT}/usr/local/OpenVINO-2025.2.0/runtime/cmake"
+openvino_args=()
+if [[ -d "${openvino_dir}" ]]; then
+    openvino_args+=("-DOpenVINO_DIR=${openvino_dir}")
+fi
+
 cd "${workspace}"
 
 build_base="build-cross-${RMCS_TARGET_ARCH}"
@@ -159,6 +168,7 @@ CLICOLOR_FORCE=1 NINJA_STATUS="" \
     --install-base "${install_base}" \
     "${colcon_args[@]}" \
     --cmake-args \
+    "${openvino_args[@]}" \
     -DCMAKE_TOOLCHAIN_FILE="${toolchain_file}" \
     -DRMCS_TARGET_ARCH="${RMCS_TARGET_ARCH}" \
     -DRMCS_SYSROOT="${RMCS_SYSROOT}" \

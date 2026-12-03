@@ -19,7 +19,7 @@ def wait_for_sync_complete():
                 print(f"Error: Received unexpected data!")
                 return 2
         except FileNotFoundError:
-            print("Sync not in progress! Start synchronization with the command 'sync-remote'.")
+            print("Sync not in progress! Start synchronization with 'sync-remote' or 'sync-remote-cross'.")
             return 10
         except Exception as e:
             print(f"Error: {e}")

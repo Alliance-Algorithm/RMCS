@@ -1,0 +1,5 @@
+#compdef sync-remote-cross
+
+_arguments \
+  '--target-arch=[Cross-build target architecture (defaults to arm64)]:target:(arm64 amd64)' \
+  '(-h --help)'{-h,--help}'[Show usage]'

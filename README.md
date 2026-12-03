@@ -205,6 +205,11 @@ sync-remote
 
 同步进程除非主动使用 `Ctrl+C` 结束，否则不会退出，其会监视所有文件变更，并实时同步到部署容器。
 
+同步 arm64 交叉编译产物时使用 `sync-remote-cross`；目标为 amd64 时使用
+`sync-remote-cross --target-arch amd64`。切换前先用 `Ctrl+C` 停止当前同步进程。
+每次启动都会完整比较所选产物与远端，替换不同的文件并删除远端独有的旧文件，
+随后继续增量同步。`clean-rmcs` 会同时清理本机和两个目标架构的交叉编译产物。
+
 > Tip: 由于 `build-rmcs` 采用 `symlink-install` 方式构建，因此对于配置文件和 .py 文件，直接修改其源文件，无需编译即可触发同步。
 
 ### Step 5：重启服务

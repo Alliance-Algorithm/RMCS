@@ -150,6 +150,12 @@ EOF
 
 
 # Install openvino runtime
+# amd64: from Intel apt repo. arm64: the repo ships no arm64 packages, so install
+# the official archive of the same version instead. Only the archive's `runtime/`
+# subtree is kept, at /usr/local/OpenVINO-2025.2.0/runtime, layout untouched.
+# Its cmake dir is passed to CMake via -DOpenVINO_DIR in .script/build-rmcs-cross.
+# The bundled TBB libs are merged next to the OpenVINO libs so that the runtime
+# loader resolves libtbb.so.12 through /etc/ld.so.conf.d.
 RUN if [ "${TARGETARCH}" = "amd64" ]; then \
         mkdir -p /etc/apt/keyrings && \
         wget -O /etc/apt/keyrings/intel-openvino.asc \
@@ -161,6 +167,17 @@ RUN if [ "${TARGETARCH}" = "amd64" ]; then \
         apt-get install -y --no-install-recommends openvino-2025.2.0 && \
         apt-get clean && \
         rm -rf /var/lib/apt/lists/* /tmp/*; \
+    elif [ "${TARGETARCH}" = "arm64" ]; then \
+        ov_root=/usr/local/OpenVINO-2025.2.0 && \
+        mkdir -p /tmp/openvino "${ov_root}" && \
+        curl -fsSL -o /tmp/openvino/openvino.tgz \
+            "https://storage.openvinotoolkit.org/repositories/openvino/packages/2025.2/linux/openvino_toolkit_ubuntu20_2025.2.0.19140.c01cd93e24d_arm64.tgz" && \
+        tar -xzf /tmp/openvino/openvino.tgz -C /tmp/openvino && \
+        mv /tmp/openvino/openvino_toolkit_ubuntu20_2025.2.0.19140.c01cd93e24d_arm64/runtime "${ov_root}/runtime" && \
+        cp -a "${ov_root}/runtime/3rdparty/tbb/lib/"lib*.so* "${ov_root}/runtime/lib/aarch64/" && \
+        echo "${ov_root}/runtime/lib/aarch64" > /etc/ld.so.conf.d/openvino.conf && \
+        ldconfig && \
+        rm -rf /tmp/openvino; \
     else \
         echo "Skipping OpenVINO install on ${TARGETARCH}"; \
     fi

@@ -1,0 +1,10 @@
+#!/bin/python3
+
+from pathlib import Path
+import runpy
+import sys
+
+
+if __name__ == "__main__":
+    sync_remote = runpy.run_path(str(Path(__file__).with_name("sync-remote")))
+    sys.exit(sync_remote["main"](cross=True))
