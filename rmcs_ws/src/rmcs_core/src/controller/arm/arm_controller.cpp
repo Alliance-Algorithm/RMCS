@@ -470,11 +470,14 @@ private:
         if (last_pillar_pose_ == *pillar_pose_)
             return false;
 
-        RCLCPP_INFO(this->get_logger(), "pillar_true");
-
         const auto& p = *pillar_pose_;
 
         tech_core_pose_ = {p[0], p[1], p[2], p[3], p[4], p[5]};
+
+        RCLCPP_INFO(
+            this->get_logger(), "pillar_pose:%lf,%lf,%lf,%lf,%lf,%lf,", p[0], p[1], p[2], p[3],
+            p[4], p[5]);
+
         obstacle_course_.set_pose("exchange", tech_core_pose_);
         obstacle_course_.set_pose("pillar", tech_core_pose_);
 

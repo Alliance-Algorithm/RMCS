@@ -180,6 +180,8 @@ private:
             armboard_.joint[0].get_raw_angle(), encoderboard_.joint2_encoder.get_raw_angle(),
             armboard_.joint[2].get_raw_angle(), armboard_.joint[3].get_raw_angle(),
             armboard_.joint[4].get_raw_angle(), armboard_.joint[5].get_raw_angle());
+
+        RCLCPP_INFO(get_logger(), ".big_yaw=%d", rightboard_.big_yaw.get_raw_angle());
     }
 
     rclcpp::Logger logger_;

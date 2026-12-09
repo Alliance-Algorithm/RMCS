@@ -32,7 +32,7 @@ rmcs_executor:
       - rmcs_core::controller::pid::ErrorPidController -> leg_rb_angle_error_pid_controller
       - rmcs_core::controller::pid::PidController -> leg_rb_velocity_pid_controller
 
-      - rmcs::RealSenseCapturerComponent -> realsense_capturer
+      # - rmcs::RealSenseCapturerComponent -> realsense_capturer
       - rmcs::AutoMineComponent -> auto_mine_component
 
       - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
@@ -58,7 +58,7 @@ engineer_hardware:
     leg_lb_ecd_zero_point: 153149
     leg_rb_ecd_zero_point: 221758
     leg_rf_motor_zero_point: 46800
-    big_yaw_zero_point: 40944
+    big_yaw_zero_point: 49926
 
 arm_controller:
   ros__parameters:
@@ -72,12 +72,49 @@ arm_controller:
 arm_solver:
   ros__parameters:
     controller_list: [pid, gravity, friction]
+    joint_1_angle_kp: 1300.0
+    joint_1_angle_ki: 0.0
+    joint_1_angle_kd: 50.0
+    joint_1_vel_kp: 0.6
+    joint_1_vel_ki: 0.0
+    joint_1_vel_kd: 0.01
+
+    joint_2_angle_kp: 300.0
+    joint_2_angle_ki: 0.0
+    joint_2_angle_kd: 3.0
+    joint_2_vel_kp: 3.0
+    joint_2_vel_ki: 0.0
+    joint_2_vel_kd: 0.0
+
+    joint_3_angle_kp: 500.0
+    joint_3_angle_ki: 0.0
+    joint_3_angle_kd: 10.0
+    joint_3_vel_kp: 0.7
+    joint_3_vel_ki: 0.0
+    joint_3_vel_kd: 0.004
+
+    joint_4_angle_kp: 250.0
+    joint_4_angle_ki: 0.0
+    joint_4_angle_kd: 1.0
+    joint_4_vel_kp: 0.65
+    joint_4_vel_ki: 0.0
+    joint_4_vel_kd: 0.002
+
+    joint_5_angle_kp: 300.0
+    joint_5_angle_ki: 0.0
+    joint_5_angle_kd: 8.0
+    joint_5_vel_kp: 0.282
+    joint_5_vel_ki: 0.0
+    joint_5_vel_kd: 0.004
+
     joint_6_angle_kp: 120.00
     joint_6_angle_ki: 0.0
     joint_6_angle_kd: 0.04
     joint_6_vel_kp: 0.0908
     joint_6_vel_ki: 0.000
     joint_6_vel_kd: 0.030
+
+
 
 leg_controller:
   ros__parameters:
@@ -231,7 +268,7 @@ steering_wheel_controller:
 realsense_capturer:
   ros__parameters:
     serial_number: ""
-    exposure_us: 16000.0
+    exposure_us: -1.0 #16000.0
     gain: 64.0
     framerate: 30
     delay_ms: 0.0
@@ -247,32 +284,17 @@ auto_mine_component:
 value_broadcaster:
   ros__parameters:
     forward_list:
-      - "four_wheel_f"
-      - "six_wheel_f"
-      - "up_stairs_f"
-      - "/leg/joint/rf/angle"
-      - "/leg/joint/lf/angle"
-      - "/leg/joint/rf/velocity"
-      - "/leg/joint/lf/velocity"
-      - "/leg/joint/lf/torque"
-      - "/leg/joint/lf/control_torque"
-      - "/leg/joint/rf/torque"
-      - "/leg/joint/rf/control_torque"
-      - "/leg/encoder/lb/angle"
-      - "/arm/gripper/motor/velocity"
-      - "/arm/gripper/motor/torque"
-      - "/arm/gripper/target_theta"
-      - "/arm/gripper/motor/control_torque"
-      - "/arm/gripper/motor/angle"
-      - "pitch_imu_angle"
-      - "/leg/pitch_imu_angle_offsetted"
-      - "/arm/joint_6/motor/velocity"
-      - "/arm/joint_6/motor/angle"
-      - "/arm/joint_6/motor/torque"
-      - "/arm/joint_1/motor/velocity"
-      - "/arm/joint_1/motor/angle"
-      - "/arm/joint_1/motor/torque"
-      - "/arm/joint_2/motor/velocity"
-      - "/arm/joint_2/motor/angle"
-      - "/arm/joint_2/motor/torque"
+      - "/arm/joint_1/theta"
+      - "/arm/joint_1/target_theta"
+      - "/arm/joint_2/theta"
+      - "/arm/joint_2/target_theta"
+      - "/arm/joint_3/theta"
+      - "/arm/joint_3/target_theta"
+      - "/arm/joint_4/theta"
+      - "/arm/joint_4/target_theta"
+      - "/arm/joint_5/theta"
+      - "/arm/joint_5/target_theta"
+      - "/arm/joint_6/theta"
+      - "/arm/joint_6/target_theta"
+
     
