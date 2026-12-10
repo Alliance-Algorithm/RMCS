@@ -142,10 +142,10 @@ private:
                 device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
                     1.0));
             friction_motors_[1].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(1.0));
+            friction_motors_[2].configure(
                 device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
                     1.0));
-            friction_motors_[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(1.0));
             gripper_motor_.configure(
                 device::DjiMotorConfig{device::DjiMotorType::M3508}
                     .enable_multi_turn_angle()
@@ -155,7 +155,7 @@ private:
                     .reverse()
                     .enable_multi_turn_angle());
             yaw_motor_.configure(make_gimbal_motor_config(auto_aim, "yaw"));
-            pitch_motor_.configure(make_gimbal_motor_config(auto_aim, "pitch"));
+            pitch_motor_.configure(make_gimbal_motor_config(auto_aim, "pitch").reverse());
 
             rmcs_msgs::SerialInterface referee_serial;
             referee_serial.read = [this](std::byte* buffer, size_t size) {
@@ -355,11 +355,9 @@ private:
         static device::LKMotorConfig
             make_gimbal_motor_config(AutoAimTest& auto_aim, const std::string& axis_name) {
             auto config =
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}
-                    .enable_multi_turn_angle()
-                    .set_encoder_zero_point(
-                        static_cast<int>(
-                            auto_aim.get_parameter(axis_name + "_encoder_zero_point").as_int()));
+                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
+                    static_cast<int>(
+                        auto_aim.get_parameter(axis_name + "_encoder_zero_point").as_int()));
             if (auto_aim.get_parameter_or(axis_name + "_reversed", false))
                 config.reverse();
             return config;

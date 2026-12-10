@@ -41,8 +41,8 @@ ament_auto_find_build_dependencies()
 set(BUILD_STATIC_LIBRMCS ON CACHE BOOL "Build static librmcs SDK" FORCE)
 FetchContent_Declare(
   librmcs
-  URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.3.0b1/librmcs-sdk-src-3.3.0-beta.1-debug.zip
-  URL_HASH SHA256=446d632b23b652dd309f35075ef90928dee89f42e8ec71417fa2439445e0b4ff
+  URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.3.0/librmcs-sdk-src-3.3.0.zip
+  URL_HASH SHA256=48924da5b39b7d1c40d415432b676beafc05bf632393f3787f7a09dc19b0a320
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(librmcs)

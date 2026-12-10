@@ -87,10 +87,14 @@ auto_aim_component:
       # 42mm 的实测弹速和发弹延迟需要重新标定；先沿用现有默认值。
       bullet_speed: 22.5
       shoot_delay: 0.0
+      air_resistance: 0.003
       offset_yaw: 0.0
       offset_pitch: 0.0
       attack_window: 60.0
+      pair_attack_window: 0.0
+      pair_angle_speed: 4.5
       degraded_angle_speed: 12.0
+      mode_speed_hysteresis: 0.5
       window_redundancy: 0.8
       window_hysteresis: 0.2
       attack_preaim: false

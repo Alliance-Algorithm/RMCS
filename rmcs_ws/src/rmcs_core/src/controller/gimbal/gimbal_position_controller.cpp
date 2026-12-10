@@ -27,7 +27,7 @@ public:
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
         , logger_(get_logger())
-        , enable_tolerance_(get_parameter_or("enable_tolerance", 0.1)) {
+        , enable_tolerance_(get_parameter_or("enable_tolerance", 0.01)) {
 
         register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/switch/left", switch_left_);

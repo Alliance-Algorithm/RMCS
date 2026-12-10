@@ -1,8 +1,3 @@
-# =============================================================================
-# 台架自瞄与发射联调配置
-# 使用方法：set-robot auto_aim_test && launch-rmcs
-# =============================================================================
-
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
@@ -33,8 +28,8 @@ auto_aim_hardware:
     board_serial_lite_board: ""
     muzzle_speed_min_change: 0.001
 
-    yaw_encoder_zero_point: 40666
-    pitch_encoder_zero_point: 23829
+    yaw_encoder_zero_point: 34640
+    pitch_encoder_zero_point: 6072
     yaw_reversed: false
     pitch_reversed: false
 
@@ -54,7 +49,6 @@ bullet_feeder_42mm:
     angle_kp: 10.0
     angle_ki: 0.0
     angle_kd: 0.0
-    # 误差累计限幅：积分出力上限 = angle_ki * angle_integral_max (rad/s)
     angle_integral_max: 300.0
     angle_integral_min: -300.0
     feed_velocity_max: 6.0
@@ -76,7 +70,7 @@ bullet_feeder_42mm:
     # /auto_aim/should_shoot 需连续保持 true 达到该时长（ms）后才确认自动拨弹，用于过滤瞬时抖动窗口
     auto_aim_shoot_hold_ms: 20.0
     # 独立播报 /auto_aim/should_shoot 上升沿/下降沿与高低电平持续时长，与 feed_log_period_ms 解耦
-    should_shoot_log_enable: true
+    should_shoot_log_enable: false
 
 friction_wheel_controller:
   ros__parameters:
@@ -104,32 +98,32 @@ gimbal_position:
   ros__parameters:
     yaw_min_angle: -0.71
     yaw_max_angle: 0.70
-    pitch_min_angle: -0.55
-    pitch_max_angle: 0.15
-    enable_tolerance: 0.1
+    pitch_min_angle: -0.42
+    pitch_max_angle: 0.22
+    enable_tolerance: 0.02
 
     yaw_step: 0.0015
     pitch_step: 0.0015
 
-    yaw_angle_kp: 20.0
-    yaw_angle_ki: 0.0001
+    yaw_angle_kp: 15.0
+    yaw_angle_ki: 0.0
     yaw_angle_kd: 0.0
 
-    pitch_angle_kp: 20.0
+    pitch_angle_kp: 15.0
     pitch_angle_ki: 0.01
     pitch_angle_kd: 0.0
 
     yaw_target_velocity_ff_gain: 0.0
     pitch_target_velocity_ff_gain: 0.0
 
-    yaw_max_velocity: 3.0
-    pitch_max_velocity: 5.0
+    yaw_max_velocity: 4.0
+    pitch_max_velocity: 2.0
 
     yaw_velocity_kp: 5.0
     yaw_velocity_ki: 0.00
     yaw_velocity_kd: 0.0
 
-    pitch_velocity_kp: 2.5
+    pitch_velocity_kp: 6.0
     pitch_velocity_ki: 0.0
     pitch_velocity_kd: 0.0
 
@@ -143,13 +137,15 @@ gimbal_position:
     pitch_use_imu_velocity: true
 
     yaw_max_torque: 20.0
-    pitch_max_torque: 25.0
+    pitch_max_torque: 10.0
     yaw_max_total_torque: 20.0
     yaw_friction_comp: 2.5
     yaw_friction_comp_deadband: 0.15
+    pitch_friction_comp: 1.0
+    pitch_friction_comp_deadband: 0.03
 
     # Pitch 轴重力前馈补偿：total_torque += pitch_gravity_comp * cos(pitch_angle)
-    pitch_gravity_comp: -11.5
+    pitch_gravity_comp: 0.0
 
 friction_upper_pid:
   ros__parameters:
@@ -190,7 +186,7 @@ auto_aim_capturer:
     camera_name: ""
     exposure_us: 2000.0
     gain: 4.0
-    framerate: 80.0
+    framerate: 120.0
     invert_image: false
     rls_tau_sec: 10.0
     # 台架先用自由采集；相机曝光触发线接到 Lite 板后再改 true 并同步调整 rls_tau_sec
@@ -207,7 +203,7 @@ auto_aim_recorder:
     queue_depth: 16
     flush_every_n_frames: 64
     max_duration_seconds: 20
-    max_videos_size_gb: 2.0
+    max_videos_size_gb: 0.0
     # true = /auto_aim/should_control 为真时自动录制，之后 2 秒无跟踪则停止
     auto_record: false
 
@@ -215,10 +211,9 @@ auto_aim_component:
   ros__parameters:
     # WARN: 裁判系统缺席时强行绑定阵营。red = 我们是红方，检测蓝方目标；
     #       如果靶车是红方装甲板，请改成 "blue"。严禁比赛时启用。
-    #       TODO: 当前启用了 referee_status 注册 /referee/id，导致 AutoAimComponent 中
-    #             robot_id.ready() 恒为 true 而跳过 dangerous_fallback；未收到裁判系统 0x0201
-    #             时回落到 rmcs_auto_aim_v2/config/config.yaml 的 fallback_color: BLUE（仅锁蓝方）。
-    dangerous_fallback: "blue"
+    #       当 /referee/id 缺席或为 UNKNOWN（未收到有效裁判系统 0x0201）时生效；
+    #       收到有效裁判系统 0x0201 后自动切换为真实阵营。
+    dangerous_fallback: "red"
 
     # false = 自瞄判定可打即输出 should_shoot=true；true = 需同时按下左键/左拨杆 DOWN
     manual_shoot: false
@@ -232,24 +227,30 @@ auto_aim_component:
 
     # 相机相对 PitchLink（默认即弹道发射原点）的平移外参 [dx, dy, dz]（米），装配不引入旋转。
     # +X 枪口前向，+Y 左侧，+Z 上方；务必按实际结构标定测量后替换占位值。
-    camera_translation: [0.01, 0.08, 0.10]
+    camera_translation: [0.05325,-0.08394,0.09572]
 
     fire_control:
       # 42mm 实测弹速（m/s）与发弹延迟（s）需在台架实测标定后更新
       bullet_speed: 15.8
-      shoot_delay: 0.07
-      # 42mm 大弹丸典型阻力系数 (m^-1)，不配置时兼容默认 0.003
+      shoot_delay: 0.110
+      # 42mm 大弹丸典型阻力系数 (m^-1)
       air_resistance: 0.008
-      offset_yaw: 3.3
-      offset_pitch: -0.3
+      offset_yaw: 2.5
+      offset_pitch: 1.0
       attack_window: 70.0
+      # 对立双板模式总射击窗口（度）；<= 0 表示沿用 attack_window
+      pair_attack_window: 90.0
+      # rad/s，超过进入对立双板模式
+      pair_angle_speed: 4.5
       degraded_angle_speed: 12.0
+      # rad/s，三档切换迟滞带宽
+      mode_speed_hysteresis: 0.5
       window_redundancy: 0.8
       window_hysteresis: 0.2
       attack_preaim: false
       require_stable_command: true
-      yaw_tolerance: 0.07
-      pitch_tolerance: 0.05
+      yaw_tolerance: 0.05
+      pitch_tolerance: 0.03
       rune_idle_duration: 0.4
       rune_shoot_duration: 0.2
 
