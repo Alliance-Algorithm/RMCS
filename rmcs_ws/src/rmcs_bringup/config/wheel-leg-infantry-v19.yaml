@@ -30,7 +30,7 @@ rmcs_executor:
 
 wheel_leg:
   ros__parameters:
-    board_serial_bottom_board: AF-CBB3-7053-32C5-F3B5-B460-A786-DA9A-1FF1
+    ethercat_interface_bottom_board: "en[op]*"
     board_serial_gimbal_board: AF-46C7-7B12-9364-64F6-D95A-E4F4-9299-1B75
     yaw_motor_zero_point: 58379
     dm_arming_timeout_ms: 100.0

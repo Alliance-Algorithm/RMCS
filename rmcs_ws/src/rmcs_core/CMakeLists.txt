@@ -16,7 +16,7 @@ ament_auto_find_build_dependencies()
 
 set(BUILD_STATIC_LIBRMCS ON CACHE BOOL "Build static librmcs SDK" FORCE)
 set(RMCS_LIBRMCS_SOURCE_DIR "" CACHE PATH "Local librmcs SDK source directory (overrides the release)")
-option(RMCS_ENABLE_ULTRA_ETHERCAT "Enable the Ultra EtherCAT transport in librmcs" OFF)
+option(RMCS_ENABLE_ULTRA_ETHERCAT "Enable the Ultra EtherCAT transport in librmcs" ON)
 if(RMCS_ENABLE_ULTRA_ETHERCAT)
     set(LIBRMCS_ENABLE_ETHERCAT ON)
 endif()

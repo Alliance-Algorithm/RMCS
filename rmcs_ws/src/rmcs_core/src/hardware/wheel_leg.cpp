@@ -3,24 +3,38 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <print>
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <eigen3/Eigen/Geometry>
+#include <fnmatch.h>
 #include <librmcs/board/rmcs_board_lite.hpp>
+#include <librmcs/board/rmcs_board_ultra.hpp>
+#include <linux/ethtool.h>
+#include <linux/sockios.h>
+#include <net/if.h>
+#include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/board_clock.hpp>
@@ -71,7 +85,8 @@ public:
 
         remote_control_ = std::make_unique<device::RemoteControl>(*this);
         chassis_board_ = std::make_unique<ChassisBoard>(
-            *this, *command_component_, get_parameter("board_serial_bottom_board").as_string());
+            *this, *command_component_,
+            get_parameter("ethercat_interface_bottom_board").as_string());
         gimbal_board_ = std::make_unique<GimbalBoard>(
             *this, *command_component_, get_parameter("board_serial_gimbal_board").as_string());
     }
@@ -85,11 +100,15 @@ public:
     }
 
 private:
-    class ChassisBoard final : public librmcs::board::RmcsBoardLite::Callback {
+    class ChassisBoard final : public librmcs::board::RmcsBoardUltra::Callback {
     public:
         ChassisBoard(
-            WheelLeg& wheel_leg, rmcs_executor::Component& command, std::string_view board_serial)
-            : tf_(wheel_leg.tf_)
+            WheelLeg& wheel_leg, rmcs_executor::Component& command,
+            std::string_view ethercat_interface_pattern)
+            : logger_(wheel_leg.get_logger())
+            , clock_(wheel_leg.get_clock())
+            , ethercat_interface_(resolve_ethercat_interface(ethercat_interface_pattern))
+            , tf_(wheel_leg.tf_)
             , chassis_left_wheel_motor_(wheel_leg, command, "/wheel_leg/left_wheel")
             , chassis_right_wheel_motor_(wheel_leg, command, "/wheel_leg/right_wheel")
             , chassis_left_hip_motor_(wheel_leg, command, "/wheel_leg/left_hip_joint")
@@ -104,11 +123,10 @@ private:
             , right_tof_(wheel_leg, "/chassis/tof/right")
             , bmi088_(
                   device::Bmi088Ekf::Config{
-                      .body_to_sensor =
-                          Eigen::AngleAxisd{std::numbers::pi, Eigen::Vector3d::UnitY()}
-                              .toRotationMatrix(),
+                      .body_to_sensor = chassis_body_to_sensor(),
                       .sensor_position_body = {0.0, 0.0, -0.124},
-                  }) {
+                  })
+            , sensor_to_body_(chassis_body_to_sensor().transpose()) {
             using namespace device;
 
             wheel_leg.register_output(
@@ -185,21 +203,38 @@ private:
                 return referee_ring_buffer_receive_.pop_front_n(
                     [&buffer](std::byte byte) noexcept { *buffer++ = byte; }, size);
             };
-            referee_serial_->write = [this](const std::byte* buffer, size_t size) {
+            referee_serial_->write = [this](const std::byte* buffer, size_t size) -> size_t {
+                const std::unique_lock lock{board_mutex_, std::try_to_lock};
+                if (!lock.owns_lock() || !board_ || !board_->connected())
+                    return 0;
                 board_->start_transmit().uart_transmit(
-                    Spec::kUarts.kUart0, {.uart_data = std::span<const std::byte>{buffer, size}});
+                    Spec::kUarts.kUart1, {.uart_data = std::span<const std::byte>{buffer, size}});
                 return size;
             };
 
             wheel_leg.remote_control_->register_dr16(&dr16_);
-            auto options = librmcs::board::AdvancedOptions{};
-            options.dangerously_skip_version_checks = true;
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, board_serial, options);
-            board_->start_transmit().uart_config(Spec::kUarts.kUart0, {.baudrate = 115200});
+            board_ = create_initial_board();
+            reconnect_thread_ = std::jthread{
+                [this](const std::stop_token& stop_token) { reconnect_loop(stop_token); }};
+        }
+
+        ~ChassisBoard() override {
+            if (reconnect_thread_.joinable()) {
+                reconnect_thread_.request_stop();
+                reconnect_cv_.notify_all();
+                reconnect_thread_.join();
+            }
+            const std::scoped_lock lock{board_mutex_};
+            board_.reset();
         }
 
         auto status() const -> std::vector<std::string> {
             auto lines = monitor_.text();
+            lines.push_back(
+                std::format(
+                    "ecat interface={} state={} reconnects={}", ethercat_interface_,
+                    reconnecting_.load(std::memory_order_relaxed) ? "reconnecting" : "connected",
+                    ethercat_reconnect_count_.load(std::memory_order_relaxed)));
             const auto feedback = gimbal_yaw_motor_.status1();
             lines.push_back(
                 std::format(
@@ -243,11 +278,24 @@ private:
                 acceleration_[0].load(std::memory_order_relaxed),
                 acceleration_[1].load(std::memory_order_relaxed),
                 acceleration_[2].load(std::memory_order_relaxed)};
+            if (!reconnecting_.load(std::memory_order_acquire)) {
+                const std::unique_lock lock{board_mutex_, std::try_to_lock};
+                if (lock.owns_lock() && board_ && !board_->connected())
+                    request_reconnect();
+            }
             update_control_ready();
         }
 
         void command_update(bool gimbal_requested) {
             using namespace device;
+
+            const std::unique_lock lock{board_mutex_, std::try_to_lock};
+            if (!lock.owns_lock() || !board_)
+                return;
+            if (!board_->connected()) {
+                request_reconnect();
+                return;
+            }
 
             auto builder = board_->start_transmit();
             builder.can_transmit(
@@ -290,6 +338,306 @@ private:
         }
 
     private:
+        static Eigen::Matrix3d chassis_body_to_sensor() {
+            // Default identity rotation until the Ultra mounting orientation is measured.
+            return Eigen::Matrix3d::Identity();
+        }
+
+        static std::string resolve_ethercat_interface(std::string_view pattern) {
+            if (pattern.empty())
+                throw std::invalid_argument{
+                    "Bottom board EtherCAT interface pattern cannot be empty"};
+
+            const std::string pattern_string{pattern};
+            if (pattern_string.find_first_of("*?[") == std::string::npos)
+                return pattern_string;
+
+            struct if_nameindex* const interfaces = ::if_nameindex();
+            if (!interfaces)
+                throw std::runtime_error{"Failed to enumerate network interfaces"};
+
+            std::vector<std::string> matches;
+            try {
+                for (const struct if_nameindex* it = interfaces; it->if_index != 0 && it->if_name;
+                     ++it) {
+                    const std::string_view name{it->if_name};
+                    if (name == "lo")
+                        continue;
+                    if (::fnmatch(pattern_string.c_str(), it->if_name, 0) == 0)
+                        matches.emplace_back(name);
+                }
+            } catch (...) {
+                ::if_freenameindex(interfaces);
+                throw;
+            }
+            ::if_freenameindex(interfaces);
+
+            std::ranges::sort(matches);
+            if (matches.empty()) {
+                throw std::runtime_error{std::format(
+                    "No network interface matches EtherCAT pattern '{}'", pattern_string)};
+            }
+            if (matches.size() > 1) {
+                std::string list;
+                for (std::size_t i = 0; i < matches.size(); ++i) {
+                    if (i > 0)
+                        list += ", ";
+                    list += matches[i];
+                }
+                throw std::runtime_error{std::format(
+                    "Multiple network interfaces match EtherCAT pattern '{}': {}", pattern_string,
+                    list)};
+            }
+            return matches.front();
+        }
+
+        std::unique_ptr<librmcs::board::RmcsBoardUltra> create_board() {
+            auto options = librmcs::board::AdvancedOptions{};
+            options.dangerously_skip_version_checks = true;
+            auto board = std::make_unique<librmcs::board::RmcsBoardUltra>(
+                librmcs::board::EthercatOptions{.interface = ethercat_interface_}, *this, options);
+            board->start_transmit().uart_config(Spec::kUarts.kUart1, {.baudrate = 115200});
+            return board;
+        }
+
+        std::unique_ptr<librmcs::board::RmcsBoardUltra> create_initial_board() {
+            try {
+                return create_board();
+            } catch (const std::exception& first_error) {
+                if (!try_recover_converter_link({}))
+                    throw;
+                RCLCPP_INFO(
+                    logger_,
+                    "Retrying EtherCAT initialization on %s after forcing 100M full-duplex "
+                    "(initial attempt failed: %s)",
+                    ethercat_interface_.c_str(), first_error.what());
+                return create_board();
+            }
+        }
+
+        struct ScopedFd {
+            int fd = -1;
+            ~ScopedFd() {
+                if (fd >= 0)
+                    ::close(fd);
+            }
+        };
+
+        struct LinkSettingsStorage {
+            static constexpr std::size_t kMaxWords = 16;
+            alignas(ethtool_link_settings) std::array<
+                std::byte, sizeof(ethtool_link_settings) + 3 * kMaxWords * sizeof(std::uint32_t)>
+                bytes{};
+        };
+
+        static bool query_if_flags(int fd, std::string_view iface, short& flags) {
+            ifreq ifr{};
+            if (iface.size() >= sizeof(ifr.ifr_name))
+                return false;
+            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
+            if (::ioctl(fd, SIOCGIFFLAGS, &ifr) < 0)
+                return false;
+            flags = ifr.ifr_flags;
+            return true;
+        }
+
+        static bool set_if_up(int fd, std::string_view iface) {
+            ifreq ifr{};
+            if (iface.size() >= sizeof(ifr.ifr_name))
+                return false;
+            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
+            if (::ioctl(fd, SIOCGIFFLAGS, &ifr) < 0)
+                return false;
+            if ((ifr.ifr_flags & IFF_UP) != 0)
+                return true;
+            ifr.ifr_flags |= IFF_UP;
+            return ::ioctl(fd, SIOCSIFFLAGS, &ifr) == 0;
+        }
+
+        static bool query_link_settings(
+            int fd, std::string_view iface, LinkSettingsStorage& storage,
+            ethtool_link_settings& settings) {
+            ifreq ifr{};
+            if (iface.size() >= sizeof(ifr.ifr_name))
+                return false;
+            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
+
+            storage.bytes.fill(std::byte{0});
+            settings = {};
+            settings.cmd = ETHTOOL_GLINKSETTINGS;
+            settings.link_mode_masks_nwords = 0;
+            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
+            ifr.ifr_data = reinterpret_cast<char*>(storage.bytes.data());
+            if (::ioctl(fd, SIOCETHTOOL, &ifr) < 0)
+                return false;
+
+            std::memcpy(&settings, storage.bytes.data(), sizeof(settings));
+            if (settings.link_mode_masks_nwords >= 0)
+                return settings.link_mode_masks_nwords > 0
+                    && static_cast<std::size_t>(settings.link_mode_masks_nwords)
+                           <= LinkSettingsStorage::kMaxWords;
+
+            const auto nwords = static_cast<std::int8_t>(-settings.link_mode_masks_nwords);
+            if (nwords <= 0 || static_cast<std::size_t>(nwords) > LinkSettingsStorage::kMaxWords)
+                return false;
+
+            storage.bytes.fill(std::byte{0});
+            settings = {};
+            settings.cmd = ETHTOOL_GLINKSETTINGS;
+            settings.link_mode_masks_nwords = nwords;
+            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
+            if (::ioctl(fd, SIOCETHTOOL, &ifr) < 0)
+                return false;
+
+            std::memcpy(&settings, storage.bytes.data(), sizeof(settings));
+            return settings.link_mode_masks_nwords == nwords;
+        }
+
+        static bool apply_link_settings(
+            int fd, std::string_view iface, LinkSettingsStorage& storage,
+            const ethtool_link_settings& settings) {
+            ifreq ifr{};
+            if (iface.size() >= sizeof(ifr.ifr_name))
+                return false;
+            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
+            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
+            ifr.ifr_data = reinterpret_cast<char*>(storage.bytes.data());
+            return ::ioctl(fd, SIOCETHTOOL, &ifr) == 0;
+        }
+
+        bool try_recover_converter_link(const std::stop_token& stop_token) {
+            ScopedFd sock{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
+            if (sock.fd < 0)
+                return false;
+
+            short flags = 0;
+            if (!query_if_flags(sock.fd, ethercat_interface_, flags))
+                return false;
+            if ((flags & IFF_UP) == 0) {
+                if (!set_if_up(sock.fd, ethercat_interface_))
+                    return false;
+                for (int i = 0; i < 40 && !stop_token.stop_requested(); ++i) {
+                    if (query_if_flags(sock.fd, ethercat_interface_, flags)
+                        && (flags & IFF_RUNNING) != 0)
+                        break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+                }
+            }
+            if ((flags & IFF_RUNNING) == 0)
+                return false;
+
+            LinkSettingsStorage storage;
+            ethtool_link_settings settings{};
+            if (!query_link_settings(sock.fd, ethercat_interface_, storage, settings))
+                return false;
+
+            const bool needs_fix = settings.duplex != DUPLEX_FULL || settings.speed != SPEED_100
+                                || settings.autoneg == AUTONEG_DISABLE;
+            if (!needs_fix)
+                return false;
+
+            // Step 1: Cycle through 100M autoneg (Half|Full) so r8169/RTL8125B leaves any
+            // hardware half-duplex latch cleanly before forcing 100M Full without autoneg.
+            settings.cmd = ETHTOOL_SLINKSETTINGS;
+            settings.autoneg = AUTONEG_ENABLE;
+            const auto nwords = static_cast<std::size_t>(settings.link_mode_masks_nwords);
+            const std::size_t adv_offset =
+                sizeof(ethtool_link_settings) + nwords * sizeof(std::uint32_t);
+            std::memset(storage.bytes.data() + adv_offset, 0, nwords * sizeof(std::uint32_t));
+            const std::uint32_t advertise_100m = (1U << ETHTOOL_LINK_MODE_100baseT_Half_BIT)
+                                               | (1U << ETHTOOL_LINK_MODE_100baseT_Full_BIT);
+            std::memcpy(storage.bytes.data() + adv_offset, &advertise_100m, sizeof(advertise_100m));
+            if (!apply_link_settings(sock.fd, ethercat_interface_, storage, settings))
+                return false;
+
+            std::this_thread::sleep_for(std::chrono::milliseconds{200});
+            if (stop_token.stop_requested())
+                return false;
+
+            if (!query_link_settings(sock.fd, ethercat_interface_, storage, settings))
+                return false;
+            settings.cmd = ETHTOOL_SLINKSETTINGS;
+            settings.autoneg = AUTONEG_DISABLE;
+            settings.speed = SPEED_100;
+            settings.duplex = DUPLEX_FULL;
+            if (!apply_link_settings(sock.fd, ethercat_interface_, storage, settings))
+                return false;
+
+            for (int i = 0; i < 60 && !stop_token.stop_requested(); ++i) {
+                if (query_if_flags(sock.fd, ethercat_interface_, flags)
+                    && (flags & IFF_RUNNING) != 0) {
+                    RCLCPP_WARN(
+                        logger_,
+                        "Configured %s to 100Mbps Full (autoneg off) for EtherCAT converter link",
+                        ethercat_interface_.c_str());
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds{50});
+            }
+            return false;
+        }
+
+        void request_reconnect() {
+            if (!reconnecting_.exchange(true, std::memory_order_acq_rel))
+                reconnect_cv_.notify_one();
+        }
+
+        void reconnect_loop(const std::stop_token& stop_token) {
+            while (!stop_token.stop_requested()) {
+                {
+                    std::unique_lock lock{reconnect_cv_mutex_};
+                    reconnect_cv_.wait(lock, stop_token, [this] {
+                        return reconnecting_.load(std::memory_order_acquire);
+                    });
+                }
+                if (stop_token.stop_requested())
+                    break;
+
+                RCLCPP_WARN(
+                    logger_, "Bottom EtherCAT board disconnected on %s; reconnecting...",
+                    ethercat_interface_.c_str());
+
+                {
+                    std::unique_ptr<librmcs::board::RmcsBoardUltra> old_board;
+                    {
+                        const std::scoped_lock lock{board_mutex_};
+                        old_board = std::move(board_);
+                    }
+                    // Destroy outside board_mutex_ so the 1 kHz loop never blocks on thread joins.
+                    old_board.reset();
+                }
+
+                std::size_t failed_attempts = 0;
+                while (!stop_token.stop_requested()) {
+                    try {
+                        auto new_board = create_board();
+                        {
+                            const std::scoped_lock lock{board_mutex_};
+                            board_ = std::move(new_board);
+                        }
+                        reconnecting_.store(false, std::memory_order_release);
+                        ethercat_reconnect_count_.fetch_add(1, std::memory_order_relaxed);
+                        RCLCPP_INFO(
+                            logger_, "Bottom EtherCAT board reconnected on %s",
+                            ethercat_interface_.c_str());
+                        break;
+                    } catch (const std::exception& e) {
+                        ++failed_attempts;
+                        if (failed_attempts % 50 == 10 && try_recover_converter_link(stop_token))
+                            continue;
+                        RCLCPP_WARN_THROTTLE(
+                            logger_, *clock_, 1000,
+                            "Waiting to reconnect bottom EtherCAT on %s: %s",
+                            ethercat_interface_.c_str(), e.what());
+                    }
+
+                    std::unique_lock lock{reconnect_cv_mutex_};
+                    reconnect_cv_.wait_for(
+                        lock, stop_token, std::chrono::milliseconds{20}, [] { return false; });
+                }
+            }
+        }
+
         void update_control_ready() {
             constexpr std::uint64_t kImuTimeout = 20'000'000;
             const auto now = steady_ns();
@@ -380,24 +728,23 @@ private:
             if (uart == Spec::kUarts.kDbus) {
                 dr16_.store_status(data.uart_data.data(), data.uart_data.size());
                 monitor_.tick("Chassis::Dbus", "Dr16");
-            } else if (uart == Spec::kUarts.kUart0) {
+            } else if (uart == Spec::kUarts.kUart1) {
                 const std::byte* ptr = data.uart_data.data();
                 referee_ring_buffer_receive_.emplace_back_n(
                     [&ptr](std::byte* storage) noexcept { *storage = *ptr++; },
                     data.uart_data.size());
-                monitor_.tick("Chassis::Uart0", "Referee");
+                monitor_.tick("Chassis::Uart1", "Referee");
             }
         }
 
         void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
-            // BMI088 +/-6 g range, transformed by the chassis Ry(pi) mounting.
-            Eigen::Vector3d acceleration =
+            // BMI088 +/-6 g range, transformed from sensor frame into body frame.
+            const Eigen::Vector3d raw_acceleration =
                 Eigen::Vector3d{
                     static_cast<double>(data.x), static_cast<double>(data.y),
                     static_cast<double>(data.z)}
                 * (6.0 * 9.81 / 32767.0);
-            acceleration.x() = -acceleration.x();
-            acceleration.z() = -acceleration.z();
+            const Eigen::Vector3d acceleration = sensor_to_body_ * raw_acceleration;
             for (int i = 0; i < 3; ++i)
                 acceleration_[i].store(acceleration[i], std::memory_order_relaxed);
             const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
@@ -414,6 +761,9 @@ private:
             bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp);
         }
 
+        rclcpp::Logger logger_;
+        rclcpp::Clock::SharedPtr clock_;
+        const std::string ethercat_interface_;
         OutputInterface<rmcs_description::Tf>& tf_;
 
         device::DjiMotor chassis_left_wheel_motor_, chassis_right_wheel_motor_;
@@ -435,6 +785,7 @@ private:
         device::Dr16 dr16_;
 
         device::Bmi088Ekf bmi088_;
+        const Eigen::Matrix3d sensor_to_body_;
         device::BoardClockLifter board_clock_lifter_;
         OutputInterface<Eigen::Quaterniond> imu_quaternion_;
         OutputInterface<Eigen::Vector3d> imu_angular_velocity_;
@@ -450,7 +801,13 @@ private:
              "right hip DM [Chassis CAN1 ID2]", "left knee DM [Chassis CAN2 ID1]",
              "right knee DM [Chassis CAN2 ID2]", "gimbal yaw [Chassis CAN3 0x141]"}};
         StatusMonitor monitor_{};
-        std::unique_ptr<librmcs::board::RmcsBoardLite> board_;
+        std::mutex board_mutex_;
+        std::unique_ptr<librmcs::board::RmcsBoardUltra> board_;
+        std::atomic<bool> reconnecting_{false};
+        std::atomic<std::uint64_t> ethercat_reconnect_count_{0};
+        std::mutex reconnect_cv_mutex_;
+        std::condition_variable_any reconnect_cv_;
+        std::jthread reconnect_thread_;
     };
 
     class GimbalBoard final : public librmcs::board::RmcsBoardLite::Callback {
