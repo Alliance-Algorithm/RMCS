@@ -7,4 +7,15 @@ if [ -z "${RMCS_ROBOT_TYPE}" ]; then
     exit 1
 fi
 
-ros2 launch rmcs_bringup rmcs.launch.py robot:=${RMCS_ROBOT_TYPE}
+if [ "$(id -u)" -ne 0 ] && command -v setpriv >/dev/null 2>&1 &&
+    sudo -n setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+        --inh-caps=+net_raw,+net_admin --ambient-caps=+net_raw,+net_admin \
+        true 2>/dev/null; then
+    mapfile -d '' -t env_vars < <(env -0)
+    exec sudo -n env "${env_vars[@]}" \
+        setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+        --inh-caps=+net_raw,+net_admin --ambient-caps=+net_raw,+net_admin \
+        ros2 launch rmcs_bringup rmcs.launch.py "robot:=${RMCS_ROBOT_TYPE}"
+fi
+
+exec ros2 launch rmcs_bringup rmcs.launch.py "robot:=${RMCS_ROBOT_TYPE}"

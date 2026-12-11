@@ -18,8 +18,8 @@ include(FetchContent)
 set(BUILD_STATIC_LIBRMCS ON CACHE BOOL "Build static librmcs SDK" FORCE)
 FetchContent_Declare(
     librmcs
-    URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.3.0b1/librmcs-sdk-src-3.3.0-beta.1-debug.zip
-    URL_HASH SHA256=446d632b23b652dd309f35075ef90928dee89f42e8ec71417fa2439445e0b4ff
+    URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.4.0b0/librmcs-sdk-src-3.4.0-beta.0-debug.zip
+    URL_HASH SHA256=533364b7944806ae1aa3c7f54c52c78d610fb1226b7a1214938ed5f08b8c01e1
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(librmcs)
