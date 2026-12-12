@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo "Usage: $0 [iface]"
+    echo "Configure and persist 100Mbps Full-Duplex settings for an RMCS EtherCAT NIC."
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+if [[ "$EUID" -ne 0 ]]; then
+    exec sudo -- "$0" "$@"
+fi
+
+for cmd in ip ethtool systemctl udevadm; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Error: required command '$cmd' not found." >&2
+        exit 1
+    fi
+done
+
+resolve_iface() {
+    if [[ -n "${1:-}" ]]; then
+        if [[ ! -d "/sys/class/net/$1" ]]; then
+            echo "Error: network interface '$1' not found." >&2
+            exit 1
+        fi
+        printf '%s\n' "$1"
+        return 0
+    fi
+
+    local matches=()
+    local dev name
+    for dev in /sys/class/net/*; do
+        name="${dev##*/}"
+        if [[ "$name" == eno* || "$name" == enp* ]]; then
+            matches+=("$name")
+        fi
+    done
+
+    if [[ "${#matches[@]}" -eq 0 ]]; then
+        echo "Error: no eno*/enp* network interface found. Specify interface explicitly." >&2
+        exit 1
+    fi
+    if [[ "${#matches[@]}" -gt 1 ]]; then
+        echo "Error: multiple eno*/enp* interfaces found (${matches[*]}). Pass target interface explicitly." >&2
+        exit 1
+    fi
+    printf '%s\n' "${matches[0]}"
+}
+
+iface="$(resolve_iface "${1:-}")"
+echo "Configuring persistent EtherCAT 100Mbps Full-Duplex on interface: $iface"
+
+cat <<'EOF' > /usr/local/sbin/rmcs-ecat-nic
+#!/usr/bin/env bash
+set -euo pipefail
+
+iface="${1:?Usage: rmcs-ecat-nic <iface>}"
+if [[ ! -d "/sys/class/net/$iface" ]]; then
+    exit 0
+fi
+
+ip link set "$iface" up
+ethtool -s "$iface" advertise 0x00c autoneg on
+sleep 0.2
+ethtool -s "$iface" speed 100 duplex full autoneg off
+
+for _ in $(seq 1 30); do
+    if [[ "$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || echo 0)" == "1" ]]; then
+        break
+    fi
+    sleep 0.1
+done
+EOF
+chmod 0755 /usr/local/sbin/rmcs-ecat-nic
+
+cat <<'EOF' > /etc/systemd/system/rmcs-ecat-nic@.service
+[Unit]
+Description=Configure RMCS EtherCAT NIC %i to 100Mbps Full Duplex
+After=systemd-networkd.service systemd-udev-settle.service
+Before=network-online.target docker.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rmcs-ecat-nic %i
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/rmcs-ecat-nic@.service
+
+cat <<EOF > /etc/udev/rules.d/99-rmcs-ecat-nic.rules
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="$iface", TAG+="systemd", ENV{SYSTEMD_WANTS}="rmcs-ecat-nic@$iface.service"
+EOF
+chmod 0644 /etc/udev/rules.d/99-rmcs-ecat-nic.rules
+
+udevadm control --reload-rules
+systemctl daemon-reload
+systemctl enable --now "rmcs-ecat-nic@${iface}.service"
+
+ethtool "$iface" | grep -E "Speed:|Duplex:|Auto-negotiation:|Link detected:" || true

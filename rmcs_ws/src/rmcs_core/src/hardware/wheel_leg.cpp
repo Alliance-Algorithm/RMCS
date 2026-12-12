@@ -5,7 +5,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <functional>
 #include <memory>
@@ -27,14 +26,9 @@
 #include <fnmatch.h>
 #include <librmcs/board/rmcs_board_lite.hpp>
 #include <librmcs/board/rmcs_board_ultra.hpp>
-#include <linux/ethtool.h>
-#include <linux/sockios.h>
 #include <net/if.h>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/board_clock.hpp>
@@ -213,7 +207,7 @@ private:
             };
 
             wheel_leg.remote_control_->register_dr16(&dr16_);
-            board_ = create_initial_board();
+            board_ = create_board();
             reconnect_thread_ = std::jthread{
                 [this](const std::stop_token& stop_token) { reconnect_loop(stop_token); }};
         }
@@ -400,183 +394,6 @@ private:
             return board;
         }
 
-        std::unique_ptr<librmcs::board::RmcsBoardUltra> create_initial_board() {
-            try {
-                return create_board();
-            } catch (const std::exception& first_error) {
-                if (!try_recover_converter_link({}))
-                    throw;
-                RCLCPP_INFO(
-                    logger_,
-                    "Retrying EtherCAT initialization on %s after forcing 100M full-duplex "
-                    "(initial attempt failed: %s)",
-                    ethercat_interface_.c_str(), first_error.what());
-                return create_board();
-            }
-        }
-
-        struct ScopedFd {
-            int fd = -1;
-            ~ScopedFd() {
-                if (fd >= 0)
-                    ::close(fd);
-            }
-        };
-
-        struct LinkSettingsStorage {
-            static constexpr std::size_t kMaxWords = 16;
-            alignas(ethtool_link_settings) std::array<
-                std::byte, sizeof(ethtool_link_settings) + 3 * kMaxWords * sizeof(std::uint32_t)>
-                bytes{};
-        };
-
-        static bool query_if_flags(int fd, std::string_view iface, short& flags) {
-            ifreq ifr{};
-            if (iface.size() >= sizeof(ifr.ifr_name))
-                return false;
-            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
-            if (::ioctl(fd, SIOCGIFFLAGS, &ifr) < 0)
-                return false;
-            flags = ifr.ifr_flags;
-            return true;
-        }
-
-        static bool set_if_up(int fd, std::string_view iface) {
-            ifreq ifr{};
-            if (iface.size() >= sizeof(ifr.ifr_name))
-                return false;
-            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
-            if (::ioctl(fd, SIOCGIFFLAGS, &ifr) < 0)
-                return false;
-            if ((ifr.ifr_flags & IFF_UP) != 0)
-                return true;
-            ifr.ifr_flags |= IFF_UP;
-            return ::ioctl(fd, SIOCSIFFLAGS, &ifr) == 0;
-        }
-
-        static bool query_link_settings(
-            int fd, std::string_view iface, LinkSettingsStorage& storage,
-            ethtool_link_settings& settings) {
-            ifreq ifr{};
-            if (iface.size() >= sizeof(ifr.ifr_name))
-                return false;
-            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
-
-            storage.bytes.fill(std::byte{0});
-            settings = {};
-            settings.cmd = ETHTOOL_GLINKSETTINGS;
-            settings.link_mode_masks_nwords = 0;
-            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
-            ifr.ifr_data = reinterpret_cast<char*>(storage.bytes.data());
-            if (::ioctl(fd, SIOCETHTOOL, &ifr) < 0)
-                return false;
-
-            std::memcpy(&settings, storage.bytes.data(), sizeof(settings));
-            if (settings.link_mode_masks_nwords >= 0)
-                return settings.link_mode_masks_nwords > 0
-                    && static_cast<std::size_t>(settings.link_mode_masks_nwords)
-                           <= LinkSettingsStorage::kMaxWords;
-
-            const auto nwords = static_cast<std::int8_t>(-settings.link_mode_masks_nwords);
-            if (nwords <= 0 || static_cast<std::size_t>(nwords) > LinkSettingsStorage::kMaxWords)
-                return false;
-
-            storage.bytes.fill(std::byte{0});
-            settings = {};
-            settings.cmd = ETHTOOL_GLINKSETTINGS;
-            settings.link_mode_masks_nwords = nwords;
-            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
-            if (::ioctl(fd, SIOCETHTOOL, &ifr) < 0)
-                return false;
-
-            std::memcpy(&settings, storage.bytes.data(), sizeof(settings));
-            return settings.link_mode_masks_nwords == nwords;
-        }
-
-        static bool apply_link_settings(
-            int fd, std::string_view iface, LinkSettingsStorage& storage,
-            const ethtool_link_settings& settings) {
-            ifreq ifr{};
-            if (iface.size() >= sizeof(ifr.ifr_name))
-                return false;
-            std::memcpy(ifr.ifr_name, iface.data(), iface.size());
-            std::memcpy(storage.bytes.data(), &settings, sizeof(settings));
-            ifr.ifr_data = reinterpret_cast<char*>(storage.bytes.data());
-            return ::ioctl(fd, SIOCETHTOOL, &ifr) == 0;
-        }
-
-        bool try_recover_converter_link(const std::stop_token& stop_token) {
-            ScopedFd sock{::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
-            if (sock.fd < 0)
-                return false;
-
-            short flags = 0;
-            if (!query_if_flags(sock.fd, ethercat_interface_, flags))
-                return false;
-            if ((flags & IFF_UP) == 0) {
-                if (!set_if_up(sock.fd, ethercat_interface_))
-                    return false;
-                for (int i = 0; i < 40 && !stop_token.stop_requested(); ++i) {
-                    if (query_if_flags(sock.fd, ethercat_interface_, flags)
-                        && (flags & IFF_RUNNING) != 0)
-                        break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds{50});
-                }
-            }
-            if ((flags & IFF_RUNNING) == 0)
-                return false;
-
-            LinkSettingsStorage storage;
-            ethtool_link_settings settings{};
-            if (!query_link_settings(sock.fd, ethercat_interface_, storage, settings))
-                return false;
-
-            const bool needs_fix = settings.duplex != DUPLEX_FULL || settings.speed != SPEED_100
-                                || settings.autoneg == AUTONEG_DISABLE;
-            if (!needs_fix)
-                return false;
-
-            // Step 1: Cycle through 100M autoneg (Half|Full) so r8169/RTL8125B leaves any
-            // hardware half-duplex latch cleanly before forcing 100M Full without autoneg.
-            settings.cmd = ETHTOOL_SLINKSETTINGS;
-            settings.autoneg = AUTONEG_ENABLE;
-            const auto nwords = static_cast<std::size_t>(settings.link_mode_masks_nwords);
-            const std::size_t adv_offset =
-                sizeof(ethtool_link_settings) + nwords * sizeof(std::uint32_t);
-            std::memset(storage.bytes.data() + adv_offset, 0, nwords * sizeof(std::uint32_t));
-            const std::uint32_t advertise_100m = (1U << ETHTOOL_LINK_MODE_100baseT_Half_BIT)
-                                               | (1U << ETHTOOL_LINK_MODE_100baseT_Full_BIT);
-            std::memcpy(storage.bytes.data() + adv_offset, &advertise_100m, sizeof(advertise_100m));
-            if (!apply_link_settings(sock.fd, ethercat_interface_, storage, settings))
-                return false;
-
-            std::this_thread::sleep_for(std::chrono::milliseconds{200});
-            if (stop_token.stop_requested())
-                return false;
-
-            if (!query_link_settings(sock.fd, ethercat_interface_, storage, settings))
-                return false;
-            settings.cmd = ETHTOOL_SLINKSETTINGS;
-            settings.autoneg = AUTONEG_DISABLE;
-            settings.speed = SPEED_100;
-            settings.duplex = DUPLEX_FULL;
-            if (!apply_link_settings(sock.fd, ethercat_interface_, storage, settings))
-                return false;
-
-            for (int i = 0; i < 60 && !stop_token.stop_requested(); ++i) {
-                if (query_if_flags(sock.fd, ethercat_interface_, flags)
-                    && (flags & IFF_RUNNING) != 0) {
-                    RCLCPP_WARN(
-                        logger_,
-                        "Configured %s to 100Mbps Full (autoneg off) for EtherCAT converter link",
-                        ethercat_interface_.c_str());
-                    return true;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds{50});
-            }
-            return false;
-        }
-
         void request_reconnect() {
             if (!reconnecting_.exchange(true, std::memory_order_acq_rel))
                 reconnect_cv_.notify_one();
@@ -607,7 +424,6 @@ private:
                     old_board.reset();
                 }
 
-                std::size_t failed_attempts = 0;
                 while (!stop_token.stop_requested()) {
                     try {
                         auto new_board = create_board();
@@ -622,9 +438,6 @@ private:
                             ethercat_interface_.c_str());
                         break;
                     } catch (const std::exception& e) {
-                        ++failed_attempts;
-                        if (failed_attempts % 50 == 10 && try_recover_converter_link(stop_token))
-                            continue;
                         RCLCPP_WARN_THROTTLE(
                             logger_, *clock_, 1000,
                             "Waiting to reconnect bottom EtherCAT on %s: %s",
