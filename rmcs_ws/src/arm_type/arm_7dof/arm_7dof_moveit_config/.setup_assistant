@@ -1,0 +1,27 @@
+moveit_setup_assistant_config:
+  urdf:
+    package: arm_7dof_description
+    relative_path: urdf/arm_7dof_description.urdf
+  srdf:
+    relative_path: config/arm_7dof_description.srdf
+  package_settings:
+    author_name: FinResect
+    author_email: chenchengyue201@gmail.com
+    generated_timestamp: 1797076759
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
+      - velocity
+      - effort
+  modified_urdf:
+    xacros:
+      - control_xacro
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
+      - velocity
+      - effort
