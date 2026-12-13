@@ -90,12 +90,9 @@ private:
 
     void log_calibration() {
         RCLCPP_INFO(
-            logger_, "yaw_raw=%d (%.4f rad), pitch_raw=%d (%.4f rad), feeder_raw=%d (%.4f rad)",
+            logger_, "yaw_raw=%d (%.4f rad), pitch_raw=%d (%.4f rad)",
             gimbal_.yaw_motor_.get_raw_angle(), gimbal_.yaw_motor_.get_angle(),
-            gimbal_.pitch_motor_.get_raw_angle(), gimbal_.pitch_motor_.get_angle(),
-            shooter_.bullet_feeder_motor_.get_raw_angle(),
-            shooter_.bullet_feeder_motor_.get_angle());
-    }
+            gimbal_.pitch_motor_.get_raw_angle(), gimbal_.pitch_motor_.get_angle());}
 
     void update_remote() {
         const auto& dr16 = lite_board_.dr16_;
