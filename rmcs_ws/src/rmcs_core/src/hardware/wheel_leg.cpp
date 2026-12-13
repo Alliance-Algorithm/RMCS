@@ -119,6 +119,7 @@ private:
                   device::Bmi088Ekf::Config{
                       .body_to_sensor = chassis_body_to_sensor(),
                       .sensor_position_body = {0.0, 0.0, -0.124},
+                      .gyro_bias_rad_per_sec = load_gyro_bias(wheel_leg),
                   })
             , sensor_to_body_(chassis_body_to_sensor().transpose()) {
             using namespace device;
@@ -333,8 +334,9 @@ private:
 
     private:
         static Eigen::Matrix3d chassis_body_to_sensor() {
-            // Default identity rotation until the Ultra mounting orientation is measured.
-            return Eigen::Matrix3d::Identity();
+            // Chassis Ultra IMU reads (-x, y, -z) in sensor frame: Ry(pi) maps body <-> sensor.
+            return Eigen::AngleAxisd{std::numbers::pi, Eigen::Vector3d::UnitY()}
+                .toRotationMatrix();
         }
 
         static std::string resolve_ethercat_interface(std::string_view pattern) {
@@ -383,6 +385,17 @@ private:
                     list)};
             }
             return matches.front();
+        }
+
+        static Eigen::Vector3d load_gyro_bias(rclcpp::Node& node) {
+            const auto bias = node.get_parameter_or<std::vector<double>>(
+                "chassis_imu_gyro_bias_rad_per_sec", {0.0, 0.0, 0.0});
+            if (bias.size() != 3 || !std::isfinite(bias[0]) || !std::isfinite(bias[1])
+                || !std::isfinite(bias[2])) {
+                throw std::invalid_argument{
+                    "chassis_imu_gyro_bias_rad_per_sec must be a 3-element finite vector"};
+            }
+            return {bias[0], bias[1], bias[2]};
         }
 
         std::unique_ptr<librmcs::board::RmcsBoardUltra> create_board() {

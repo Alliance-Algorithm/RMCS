@@ -23,7 +23,14 @@ bool positive_finite(double value) { return std::isfinite(value) && value > 0.0;
 } // namespace
 
 JointReferenceRecoveryConfig make_recovery_config() {
+    return make_recovery_config({60., 60., 60., 60.}, {2., 2., 2., 2.});
+}
+
+JointReferenceRecoveryConfig
+    make_recovery_config(const LegVector& leg_kp, const LegVector& leg_kd) {
     JointReferenceRecoveryConfig config;
+    config.leg_kp = Eigen::Map<const Eigen::Vector4d>{leg_kp.data()};
+    config.leg_kd = Eigen::Map<const Eigen::Vector4d>{leg_kd.data()};
     config.fold = Eigen::Vector4d{
         -0.25197165154877471, -0.11799796974413002, 0.25197032674734215, 0.11796511585937414};
     config.insertion_fold = Eigen::Vector4d{
@@ -41,7 +48,7 @@ JointReferenceRecoveryConfig make_recovery_config() {
     const auto weight = recovery_v202::support_compensation(
         support, {0, -0.0045574624965667261, -0.99998961471386916});
     for (int i = 0; i < 4; ++i)
-        config.support[i] += weight[i] / 60.;
+        config.support[i] += weight[i] / config.leg_kp[i];
     config.dt = .005;
     config.blend_seconds = 0.;
     config.dynamic_takeover = true;
@@ -931,7 +938,8 @@ JointReferenceRecoveryVector6 JointReferenceRecoveryController::torques(
     const Vector6f q = project_feedback(feedback.q).cast<float>();
     const Vector6f dq = feedback.dq.cast<float>();
     Vector6f script;
-    script.head<4>() = 60.0f * (targets_.head<4>() - q.head<4>()) - 2.0f * dq.head<4>();
+    script.head<4>() = config_.leg_kp.cast<float>().cwiseProduct(targets_.head<4>() - q.head<4>())
+                     - config_.leg_kd.cast<float>().cwiseProduct(dq.head<4>());
     script.tail<2>() =
         0.6f * (targets_.tail<2>() - dq.tail<2>()) + feedback.wheel_probe_torque.cast<float>();
     script.head<4>() = script.head<4>().cwiseMax(-40.0f).cwiseMin(40.0f);

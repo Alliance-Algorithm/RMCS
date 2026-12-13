@@ -31,6 +31,8 @@ wheel_leg:
     yaw_motor_zero_point: 58379
     pitch_motor_zero_point: 12637
     imu_diagnostics_csv_path: "/tmp/gimbal_top_imu_native_<timestamp>.csv"
+    # Sensor-frame BMI088 zero-rate bias measured at 50 C steady state [rad/s].
+    chassis_imu_gyro_bias_rad_per_sec: [-0.00003, -0.00141, 0.00016]
 
 gimbal_controller:
   ros__parameters:

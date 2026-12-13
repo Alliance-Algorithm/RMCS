@@ -43,6 +43,8 @@ struct JointReferenceRecoveryConfig {
     Eigen::Vector4d insertion_fold = Eigen::Vector4d::Zero();
     Eigen::Vector4d thrust = Eigen::Vector4d::Zero();
     Eigen::Vector4d support = Eigen::Vector4d::Zero();
+    Eigen::Vector4d leg_kp = Eigen::Vector4d::Constant(60.0);
+    Eigen::Vector4d leg_kd = Eigen::Vector4d::Constant(2.0);
     Eigen::Vector4d root_axis_signs{1.0, 1.0, -1.0, -1.0};
     Eigen::Vector2d wheel_axis_signs{1.0, -1.0};
     double dt = 0.005;
@@ -125,6 +127,7 @@ enum RecoveryCaptureBlocker {
 };
 
 JointReferenceRecoveryConfig make_recovery_config();
+JointReferenceRecoveryConfig make_recovery_config(const LegVector& leg_kp, const LegVector& leg_kd);
 int recovery_capture_blockers(
     const JointReferenceRecoveryFeedback& feedback, const Eigen::Vector3d& acceleration,
     const Eigen::Vector4d& reference, const RecoveryCaptureLimits& limits = {});

@@ -22,6 +22,7 @@ public:
     struct Config {
         Eigen::Matrix3d body_to_sensor = Eigen::Matrix3d::Identity();
         Eigen::Vector3d sensor_position_body = Eigen::Vector3d::Zero();
+        Eigen::Vector3d gyro_bias_rad_per_sec = Eigen::Vector3d::Zero();
     };
 
     using TimePoint = rmcs_msgs::BoardClock::time_point;
@@ -76,7 +77,8 @@ public:
         if (diagnostics)
             *diagnostics = {};
         const Eigen::Vector3d gyro_rad_per_sec =
-            config_.body_to_sensor.transpose() * convert_gyroscope(x, y, z);
+            config_.body_to_sensor.transpose()
+            * (convert_gyroscope(x, y, z) - config_.gyro_bias_rad_per_sec);
 
         if (!initialized_)
             return std::nullopt;
