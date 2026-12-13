@@ -31,9 +31,14 @@ class WheelLegController
 public:
     WheelLegController()
         : Node{get_component_name(), node::options()}
+        , leg_pd_(read_leg_pd())
         , jump_(
               get_parameter("jump_apex").as_double(),
-              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration)) {
+              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration))
+        , recovery_config_(
+              node::param_or("recovery_use_policy_leg_pd", false)
+                  ? wheel_leg::make_recovery_config(leg_pd_.kp, leg_pd_.kd)
+                  : wheel_leg::make_recovery_config()) {
         moving_jump_vx_max_ =
             node::param_or("moving_jump_vx_max", wheel_leg::jump_policy::kMovingVxMax);
         jump_vx_rate_ = node::param_or("jump_vx_rate", 2.);
@@ -140,6 +145,21 @@ public:
     }
 
 private:
+    struct LegPd {
+        wheel_leg::LegVector kp, kd;
+    };
+
+    LegPd read_leg_pd() {
+        const double hip_kp = node::param_or("hip_kp", wheel_leg::jump_policy::kLegKp);
+        const double hip_kd = node::param_or("hip_kd", wheel_leg::jump_policy::kLegKd);
+        const double knee_kp = node::param_or("knee_kp", wheel_leg::jump_policy::kLegKp);
+        const double knee_kd = node::param_or("knee_kd", wheel_leg::jump_policy::kLegKd);
+        if (!std::isfinite(hip_kp) || hip_kp <= 0. || !std::isfinite(knee_kp) || knee_kp <= 0.
+            || !std::isfinite(hip_kd) || hip_kd < 0. || !std::isfinite(knee_kd) || knee_kd < 0.)
+            throw std::invalid_argument("Leg PD requires finite Kp > 0 and Kd >= 0");
+        return {{hip_kp, knee_kp, hip_kp, knee_kp}, {hip_kd, knee_kd, hip_kd, knee_kd}};
+    }
+
     using State = rmcs_msgs::WheelLegRlState;
     static constexpr std::size_t kPdDivisor = 5;
     static constexpr std::size_t kActionTimeoutTicks = 60;
@@ -403,8 +423,7 @@ private:
             {target[0], target[1], target[2], target[3]}, {q[0], q[1], q[2], q[3]},
             wheel_leg::jump_target_bounds(jump_.active()));
         std::copy(legs.begin(), legs.end(), target.begin());
-        auto torque = wheel_leg::pd_torque(
-            target, q, *velocity_, wheel_leg::jump_policy::kLegKp, wheel_leg::jump_policy::kLegKd);
+        auto torque = wheel_leg::pd_torque(target, q, *velocity_, leg_pd_.kp, leg_pd_.kd);
         const auto extra = wheel_leg::tuck_torque(
             {q[0], q[1], q[2], q[3]}, legs, {torque[0], torque[1], torque[2], torque[3]},
             jump_.phase(now()) == wheel_leg::JumpCommand::Phase::kFlight);
@@ -452,12 +471,12 @@ private:
 
     bool fault_ = false, have_target_ = false, jump_requests_enabled_ = true;
     wheel_leg::JointVector accepted_target_{}, pending_history_{};
+    const LegPd leg_pd_;
     std::size_t last_reset_count_ = 0, last_jump_request_count_ = 0, accepted_sequence_ = 0;
     std::size_t ticks_since_action_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_, last_command_tick_;
     wheel_leg::JumpCommand jump_;
-    const wheel_leg::JointReferenceRecoveryConfig recovery_config_ =
-        wheel_leg::make_recovery_config();
+    const wheel_leg::JointReferenceRecoveryConfig recovery_config_;
     wheel_leg::JointReferenceRecoveryController recovery_{recovery_config_};
     wheel_leg::ClosedChainSupportObserver support_observer_{
         wheel_leg::recovery_leg_geometry(), .005};

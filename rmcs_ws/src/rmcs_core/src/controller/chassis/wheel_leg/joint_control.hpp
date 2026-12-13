@@ -15,11 +15,11 @@ inline constexpr LegBounds kRunningTorqueBounds{
     {{-0.14084732125908495, 1.4282761689185115}, {-0.14084732125908495, 1.4282761689185115}}};
 
 inline JointVector pd_torque(
-    const JointVector& target, const JointVector& q, const JointVector& dq, double leg_kp,
-    double leg_kd) {
+    const JointVector& target, const JointVector& q, const JointVector& dq, const LegVector& leg_kp,
+    const LegVector& leg_kd) {
     JointVector torque;
     for (int i = 0; i < 4; ++i)
-        torque[i] = leg_kp * (target[i] - q[i]) - leg_kd * dq[i];
+        torque[i] = leg_kp[i] * (target[i] - q[i]) - leg_kd[i] * dq[i];
     for (int i = 4; i < 6; ++i)
         torque[i] = std::clamp(.5 * (target[i] - dq[i]), -kWheelTorqueLimit, kWheelTorqueLimit);
     return torque;
