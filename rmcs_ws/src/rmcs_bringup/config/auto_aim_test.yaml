@@ -52,7 +52,6 @@ bullet_feeder_42mm:
     angle_integral_max: 300.0
     angle_integral_min: -300.0
     feed_velocity_max: 6.0
-    compress_velocity_max: 4.0
     torque_limit: 15.0
     torque_stall_ms: 500.0
     stage_timeout_ms: 1000.0
@@ -64,7 +63,7 @@ bullet_feeder_42mm:
     compressed_zero_point: 0.58
     angle_per_bullet: 1.0471975512
     ignore_heat_limit: true
-    # false = 仅手动（左键/左拨杆 DOWN）触发拨弹；确认自瞄跟随与弹道安全后再改 true 允许 /auto_aim/should_shoot 自动激发
+    # true = 瞄准时（右键/右拨杆 UP）只听 /auto_aim/should_shoot，否则只听手动（左键/左拨杆 DOWN）；false = 始终仅手动
     auto_aim_shoot_enable: true
     # /auto_aim/should_shoot 需连续保持 true 达到该时长（ms）后才确认自动拨弹，用于过滤瞬时抖动窗口
     auto_aim_shoot_hold_ms: 20.0
