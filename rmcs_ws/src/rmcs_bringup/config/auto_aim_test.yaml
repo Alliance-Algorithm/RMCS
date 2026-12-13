@@ -232,20 +232,25 @@ auto_aim_component:
       shoot_delay: 0.110
       # 42mm 大弹丸典型阻力系数 (m^-1)
       air_resistance: 0.008
+
       offset_yaw: 2.5
       offset_pitch: 1.0
+
       attack_window: 70.0
       # 对立双板模式总射击窗口（度）；<= 0 表示沿用 attack_window
-      pair_attack_window: 90.0
+      pair_attack_window: 100.0
+
       # rad/s，超过进入对立双板模式
       pair_angle_speed: 4.5
       degraded_angle_speed: 12.0
+
       # rad/s，三档切换迟滞带宽
       mode_speed_hysteresis: 0.5
-      window_redundancy: 0.8
+      window_redundancy: 0.85
       window_hysteresis: 0.2
       attack_preaim: false
       require_stable_command: true
+      
       yaw_tolerance: 0.05
       pitch_tolerance: 0.03
       rune_idle_duration: 0.4
