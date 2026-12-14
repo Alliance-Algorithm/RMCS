@@ -31,7 +31,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.055,
                              .yaw = -2.883}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"tech_core_test",
          {ContainerConfig{
              .name = "tech_core_test",
@@ -50,7 +50,7 @@ inline auto make_mtc_parameter_map() {
                              .yaw = 1.571}),
                      .motion{.timeout = 20.0},
                      .group = "alliance_arm",
-                     .ik_frame = "link_6",
+                     .ik_frame = "",
                  })}}}},
         {"extra_left_front",
          {ContainerConfig{
@@ -69,7 +69,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.550,
                              .yaw = 3.116}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"store_left_front",
          {ContainerConfig{
              .name = "store_left_front",
@@ -87,7 +87,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.571,
                              .yaw = 0.785}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"extra_left_back",
          {ContainerConfig{
              .name = "extra_left_back",
@@ -105,7 +105,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.550,
                              .yaw = 3.116}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"store_left_back",
          {ContainerConfig{
              .name = "store_left_back",
@@ -123,7 +123,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.571,
                              .yaw = 0.785}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"extra_right_front",
          {ContainerConfig{
              .name = "extra_right_front",
@@ -141,7 +141,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.478,
                              .yaw = 2.210}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"store_right_front",
          {ContainerConfig{
              .name = "store_right_front",
@@ -159,7 +159,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.478,
                              .yaw = 2.210}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"extra_right_back",
          {ContainerConfig{
              .name = "extra_right_back",
@@ -177,7 +177,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.510,
                              .yaw = 2.380}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"store_right_back",
          {ContainerConfig{
              .name = "store_right_back",
@@ -195,7 +195,7 @@ inline auto make_mtc_parameter_map() {
                              .pitch = -1.510,
                              .yaw = 2.380}),
                      .group = "alliance_arm",
-                     .ik_frame = "link_6"})}}}},
+                     .ik_frame = ""})}}}},
         {"extra",
          {ContainerConfig{
              .name = "extra",
@@ -211,7 +211,7 @@ inline auto make_mtc_parameter_map() {
                          MoveRelativeConfig{
                              .direction =
                                  makeDirection(
-                                     DirectionTarget{.frame_id = "link_6", .dir_x = 0.0, .dir_y = 0.0, .dir_z = -1.0}),
+                                     DirectionTarget{.frame_id = "", .dir_x = 0.0, .dir_y = 0.0, .dir_z = -1.0}),
                              .min_distance =
                                  0.09,
                              .max_distance =
@@ -220,13 +220,12 @@ inline auto make_mtc_parameter_map() {
                                  {.solver = CartesianPathConfig{.step_size = 0.001},
                                   .velocity_scaling =
                                       0.3,
-                                  .acceleration_scaling =
-                                      0.1,
+                                  .acceleration_scaling = 0.1,
                                   .timeout =
                                       3.0},
                              .group = "alliance_arm",
                              .ik_frame =
-                                 "link_6"}),
+                                 ""}),
                      Step::makeCloseGripper("close_gripper"),
                      Step::makeAttachObject("unit"),
                      Step::
@@ -236,7 +235,7 @@ inline auto make_mtc_parameter_map() {
                                  .direction =
                                      makeDirection(
                                          DirectionTarget{
-                                             .frame_id = "link_6",
+                                             .frame_id = "",
                                              .dir_x =
                                                  1.0,
                                              .dir_y =
@@ -253,7 +252,7 @@ inline auto make_mtc_parameter_map() {
                                       .timeout = 6.0},
                                  .group =
                                      "alliance_arm",
-                                 .ik_frame = "link_6"}),
+                                 .ik_frame = ""}),
                      Step::makeForbidObjectCollisions("unit", "gimbal"),
                      Step::makeForbidCollisions("gimbal"),
                  }}}},
@@ -272,7 +271,7 @@ inline auto make_mtc_parameter_map() {
                              .direction =
                                  makeDirection(
                                      DirectionTarget{
-                                         .frame_id = "link_6",
+                                         .frame_id = "",
                                          .dir_x =
                                              -1.0,
                                          .dir_y =
@@ -288,7 +287,7 @@ inline auto make_mtc_parameter_map() {
                                   .timeout = 3.0},
                              .group =
                                  "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeOpenGripper("release_gripper"),
                      Step::makeDetachObject("unit"),
                      Step::
@@ -298,7 +297,7 @@ inline auto make_mtc_parameter_map() {
                                  .direction =
                                      makeDirection(
                                          DirectionTarget{
-                                             .frame_id = "link_6",
+                                             .frame_id = "",
                                              .dir_x = 0.0,
                                              .dir_y = 0.0,
                                              .dir_z = 1.0}),
@@ -311,7 +310,7 @@ inline auto make_mtc_parameter_map() {
                                       .timeout =
                                           3.0},
                                  .group = "alliance_arm",
-                                 .ik_frame = "link_6"}),
+                                 .ik_frame = ""}),
                      Step::makeForbidCollisions("unit"),
                      Step::makeForbidCollisions("gimbal"),
                      Step::makeForbidObjectCollisions("unit", "gimbal"),
@@ -330,7 +329,7 @@ inline auto make_mtc_parameter_map() {
                              .direction =
                                  makeDirection(
                                      DirectionTarget{
-                                         .frame_id = "link_6",
+                                         .frame_id = "",
                                          .dir_x = -1.0,
                                          .dir_y = 0.0,
                                          .dir_z = 0.0}),
@@ -343,7 +342,7 @@ inline auto make_mtc_parameter_map() {
                                       0.1,
                                   .timeout = 3.0},
                              .group = "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeDetachObject("unit"),
                  }}}},
         {"push",
@@ -364,7 +363,7 @@ inline auto make_mtc_parameter_map() {
                              .direction =
                                  makeDirection(
                                      DirectionTarget{
-                                         .frame_id = "link_6",
+                                         .frame_id = "",
                                          .dir_x = 0.0,
                                          .dir_y = 0.0,
                                          .dir_z = -1.0}),
@@ -376,7 +375,7 @@ inline auto make_mtc_parameter_map() {
                                   .acceleration_scaling = 0.1,
                                   .timeout = 3.0},
                              .group = "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeDetachObject("pillar"),
                      Step::makeDetachObject("unit"),
                  }}}},
@@ -412,7 +411,7 @@ inline auto make_mtc_parameter_map() {
                                   .acceleration_scaling = 0.1,
                                   .timeout = 100.0},
                              .group = "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeDetachObject("pillar"),
                      Step::makeDetachObject("unit"),
                  }}}},
@@ -447,7 +446,7 @@ inline auto make_mtc_parameter_map() {
                                   .acceleration_scaling = 0.1,
                                   .timeout = 100.0},
                              .group = "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeDetachObject("pillar"),
                      Step::makeDetachObject("unit"),
                  }}}},
@@ -464,10 +463,7 @@ inline auto make_mtc_parameter_map() {
                              .direction =
                                  makeDirection(
                                      DirectionTarget{
-                                         .frame_id = "link_6",
-                                         .dir_x = 0.0,
-                                         .dir_y = 0.0,
-                                         .dir_z = 1.0}),
+                                         .frame_id = "", .dir_x = 0.0, .dir_y = 0.0, .dir_z = 1.0}),
                              .min_distance = 0.07,
                              .max_distance = 0.15,
                              .motion =
@@ -476,7 +472,7 @@ inline auto make_mtc_parameter_map() {
                                   .acceleration_scaling = 0.1,
                                   .timeout = 3.0},
                              .group = "alliance_arm",
-                             .ik_frame = "link_6"}),
+                             .ik_frame = ""}),
                      Step::makeForbidCollisions("unit"),
 
                  }}}},

@@ -37,9 +37,14 @@ public:
         frame_id_ = move_group->getPlanningFrame();
 
         model_ = move_group->getRobotModel();
-        const auto parameters = make_obstacle_parameter_map(obstacle_coordinates_map);
-        if (!model_->hasLinkModel("link_6"))
-            throw std::invalid_argument("Unknown padding link: link_6");
+        const auto* group = model_->getJointModelGroup(move_group->getName());
+        if (!group || group->getLinkModelNames().empty())
+            throw std::invalid_argument(
+                "Planning group has no links: " + move_group->getName());
+        const auto& tip_link = group->getLinkModelNames().back();
+        const auto parameters = make_obstacle_parameter_map(obstacle_coordinates_map, tip_link);
+        if (!model_->hasLinkModel(tip_link))
+            throw std::invalid_argument("Unknown padding link: " + tip_link);
         for (const auto& [id, config] : parameters) {
             if (!config.attach_link.empty() && !model_->hasLinkModel(config.attach_link))
                 throw std::invalid_argument("Unknown attach link for obstacle: " + id);
@@ -63,7 +68,7 @@ public:
         ps.is_diff = true;
         ps.robot_state.is_diff = true;
         ps.link_padding.push_back(
-            moveit_msgs::msg::LinkPadding().set__link_name("link_6").set__padding(0.00));
+            moveit_msgs::msg::LinkPadding().set__link_name(tip_link).set__padding(0.00));
 
         for (const auto& [id, config] : parameters)
             add_collision(id, config);

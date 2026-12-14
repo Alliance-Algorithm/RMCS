@@ -197,7 +197,7 @@ struct GripperCommandConfig {
 
 // Logs the link pose of the planned state at this point; exports no execution step.
 struct LogPoseConfig {
-    std::string link = "link_6";
+    std::string link;
 };
 
 struct StageConfig {
@@ -238,7 +238,7 @@ public:
         return {std::move(name), GripperCommandConfig{GripperAction::Close, timeout}};
     }
 
-    static StageConfig makeLogPose(std::string name, std::string link = "link_6") {
+    static StageConfig makeLogPose(std::string name, std::string link = {}) {
         return {std::move(name), LogPoseConfig{std::move(link)}};
     }
 
@@ -347,7 +347,7 @@ struct NodeConfig {
 struct TaskConfig {
     std::string name;
     std::string group = "alliance_arm";
-    std::string ik_frame = "link_6";
+    std::string ik_frame;
     std::vector<NodeConfig> children;
     std::size_t max_solutions = 1;
     double timeout = 30.0;

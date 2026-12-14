@@ -8,38 +8,38 @@ default_acceleration_scaling_factor: 0.1
 # Specific joint properties can be changed with the keys [max_position, min_position, max_velocity, max_acceleration]
 # Joint limits can be turned off with [has_velocity_limits, has_acceleration_limits]
 joint_limits:
-  joint_1:
+  joint_1: 
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_2:
+    max_velocity: 2.82
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_2: # MF7015 V2 10T 1500/60/45*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_3:
+    max_velocity: 1.74
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_3: # G66-18 KV30 30*24/60/50*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_4:
+    max_velocity: 0.754
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_4: # G66-18 KV30 30*24/60/50*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_5:
+    max_velocity: 0.754
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_5: # MG5010i10 235/60*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_6:
+    max_velocity: 12.305
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_6: # MG5010i10 235/60*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
-  joint_7:
+    max_velocity: 12.305
+    has_acceleration_limits: true
+    max_acceleration: 10.0
+  joint_7: # MHF6015 235/60*pi
     has_velocity_limits: true
-    max_velocity: 10
-    has_acceleration_limits: false
-    max_acceleration: 0
+    max_velocity: 29.3
+    has_acceleration_limits: true
+    max_acceleration: 10.0

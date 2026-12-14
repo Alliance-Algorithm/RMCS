@@ -7,10 +7,15 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace rmcs_core::controller::arm::obstacle {
 
-inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinates) {
+inline constexpr std::string_view kTipLinkToken = "__tip_link__";
+
+inline auto make_obstacle_parameter_map(
+    const ObstacleCoordinatesMap& coordinates,
+    const std::string& tip_link = std::string{kTipLinkToken}) {
     using ParameterMap = std::map<std::string, ObstacleConfig>;
     return ParameterMap{
         {"energy_unit_left_front",
@@ -20,8 +25,8 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("energy_unit_compensation"),
              .pose = coordinates.get_pose("energy_unit_left_front_store"),
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"},
-             .attach_link = "link_6"}},
+             .touch_links = {tip_link},
+             .attach_link = tip_link}},
         {"energy_unit_left_back",
          ObstacleConfig{
              .mesh = "energy_unit",
@@ -29,8 +34,8 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("energy_unit_compensation"),
              .pose = coordinates.get_pose("energy_unit_left_back_store"),
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"},
-             .attach_link = "link_6"}},
+             .touch_links = {tip_link},
+             .attach_link = tip_link}},
         {"energy_unit_right_back",
          ObstacleConfig{
              .mesh = "energy_unit",
@@ -38,8 +43,8 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("energy_unit_compensation"),
              .pose = coordinates.get_pose("energy_unit_right_back_store"),
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"},
-             .attach_link = "link_6"}},
+             .touch_links = {tip_link},
+             .attach_link = tip_link}},
         {"energy_unit_right_front",
          ObstacleConfig{
              .mesh = "energy_unit",
@@ -47,16 +52,16 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("energy_unit_compensation"),
              .pose = coordinates.get_pose("energy_unit_right_front_store"),
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"},
-             .attach_link = "link_6"}},
+             .touch_links = {tip_link},
+             .attach_link = tip_link}},
         {"gimbal",
          ObstacleConfig{
              .mesh = "gimbal",
              .scale = {0.001, 0.001, 0.001},
              .compensation = coordinates.get_pose("gimbal_compensation"),
              .pose = coordinates.get_pose("gimbal"),
-             .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"}}},
+             .initial_operation = CollisionObjectOperation::IDLE,
+             .touch_links = {tip_link}}},
         {"exchange",
          ObstacleConfig{
              .mesh = "exchange",
@@ -64,7 +69,7 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("exchange_compensation"),
              .pose = {0.238, -0.190, 0.278, -1.809, -0.769, 1.571},
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"}}},
+             .touch_links = {tip_link}}},
         {"pillar",
          ObstacleConfig{
              .mesh = "pillar",
@@ -72,8 +77,8 @@ inline auto make_obstacle_parameter_map(const ObstacleCoordinatesMap& coordinate
              .compensation = coordinates.get_pose("pillar_compensation"),
              .pose = {0.238, -0.190, 0.278, -1.809, -0.769, 1.571},
              .initial_operation = CollisionObjectOperation::ADD,
-             .touch_links = {"link_6"},
-             .attach_link = "link_6"}},
+             .touch_links = {tip_link},
+             .attach_link = tip_link}},
     };
 }
 

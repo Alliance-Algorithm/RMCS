@@ -15,13 +15,13 @@ namespace rmcs_core::controller::arm::MTC {
 
 struct JointMotion {
     std::vector<double> times;
-    std::vector<std::array<double, 6>> positions;
+    std::vector<std::vector<double>> positions;
 
     double duration() const { return times.empty() ? 0.0 : times.back(); }
 
     // Linear interpolation between waypoints. The cursor advances monotonically for
     // nondecreasing elapsed times and rewinds if time goes backwards.
-    std::array<double, 6> sample(double elapsed, std::size_t& cursor) const {
+    std::vector<double> sample(double elapsed, std::size_t& cursor) const {
         if (elapsed <= times.front()) {
             cursor = 0;
             return positions.front();
@@ -35,7 +35,7 @@ struct JointMotion {
         while (times[cursor + 1] <= elapsed)
             ++cursor;
         const double fraction = (elapsed - times[cursor]) / (times[cursor + 1] - times[cursor]);
-        std::array<double, 6> result;
+        std::vector<double> result(positions[cursor].size());
         for (std::size_t joint = 0; joint < result.size(); ++joint)
             result[joint] =
                 std::lerp(positions[cursor][joint], positions[cursor + 1][joint], fraction);
@@ -43,20 +43,28 @@ struct JointMotion {
     }
 };
 
-// Reorders the trajectory's joints into joint_1..joint_6 order.
+// Reorders the trajectory's joints into joint_1..joint_N order.
 inline JointMotion prepare_motion(const MotionSegment& segment) {
     const auto& trajectory = segment.trajectory.joint_trajectory;
-    std::array<std::size_t, 6> source{};
-    for (std::size_t index = 0; index < trajectory.joint_names.size(); ++index)
-        source[trajectory.joint_names[index].back() - '1'] = index;
+    const std::size_t dof = trajectory.joint_names.size();
+    std::vector<std::size_t> source(dof);
+    for (std::size_t index = 0; index < dof; ++index) {
+        const auto& name = trajectory.joint_names[index];
+        if (name.empty() || name.back() < '1')
+            throw std::invalid_argument("Invalid joint name in trajectory: " + name);
+        const auto target_index = static_cast<std::size_t>(name.back() - '1');
+        if (target_index >= dof)
+            throw std::out_of_range("Joint index out of range in trajectory: " + name);
+        source[target_index] = index;
+    }
 
     JointMotion motion;
     motion.times.reserve(trajectory.points.size());
     motion.positions.reserve(trajectory.points.size());
     for (const auto& point : trajectory.points) {
         motion.times.push_back(rclcpp::Duration(point.time_from_start).seconds());
-        auto& positions = motion.positions.emplace_back();
-        for (std::size_t joint = 0; joint < positions.size(); ++joint)
+        auto& positions = motion.positions.emplace_back(dof);
+        for (std::size_t joint = 0; joint < dof; ++joint)
             positions[joint] = point.positions[source[joint]];
     }
     return motion;

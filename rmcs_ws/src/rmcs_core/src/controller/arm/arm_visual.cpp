@@ -54,13 +54,12 @@ public:
         initial_scene_ = mtc_machine_.fetch_scene();
         auto& state = initial_scene_->getCurrentStateNonConst();
         state.setToDefaultValues();
-        // Match base_link -> link_6 at xyz=(0.183, -0.013, 0.200), rpy=(2.823, -1.055, -2.883)
-        constexpr std::array<const char*, 6> kJointNames{"joint_1", "joint_2", "joint_3",
-                                                         "joint_4", "joint_5", "joint_6"};
-        constexpr std::array<double, 6> kInitialJointAngles{-0.026805, 0.919118, -1.379146,
-                                                            0.083638,  0.950404, -0.090947};
-        for (std::size_t i = 0; i < kJointNames.size(); ++i)
-            state.setVariablePosition(kJointNames[i], kInitialJointAngles[i]);
+        if (const auto* arm_group = mtc_machine_.robot_model()->getJointModelGroup("alliance_arm");
+            !arm_group || !state.setToDefaultValues(arm_group, "initial")) {
+            RCLCPP_WARN(
+                get_logger(),
+                "Missing SRDF group_state 'initial' for alliance_arm; using default state");
+        }
         state.update();
 
         plan_from_preview_ = declare_parameter<bool>("plan_from_preview", true);
@@ -101,7 +100,8 @@ private:
     static constexpr const char* kGoalMarkerPrefix = "EE:goal";
 
     void initial_setting() {
-        initial_pose_ = {0.220286, -0.161616, 0.384614, 2.681612, -0.131641, 2.537090};
+        initial_pose_ = {0.220286, 0.161616,  0.384614 - 0.15,
+                         2.681612, -0.131641, 2.537090 + std::numbers::pi / 2};
         P_result_ = P_.transform(initial_pose_);
         Q_result_ = Q_.transform(initial_pose_);
         point_result_ = point_place_.transform(initial_pose_);
@@ -163,8 +163,8 @@ private:
                             "tech_core_test",
                             "tech_core_place",
                             "push",
-                            // "rotate_P",
-                            // "rotate_Q",
+                            "rotate_P",
+                            "rotate_Q",
                             "tech_core_exit",
                             "auto_walk",
                         },
@@ -253,7 +253,11 @@ private:
     void publish_plan_trajectory(const MTC::ExecutionPlan& plan) {
         moveit_visual_tools_.deleteAllMarkers();
 
-        const auto* ee_link = mtc_machine_.robot_model()->getLinkModel("link_6");
+        const auto* arm_group = mtc_machine_.robot_model()->getJointModelGroup("alliance_arm");
+        const auto* ee_link =
+            (arm_group && !arm_group->getLinkModelNames().empty())
+                ? mtc_machine_.robot_model()->getLinkModel(arm_group->getLinkModelNames().back())
+                : nullptr;
         std::size_t line_count = 0;
         for (const auto& step : plan.steps) {
             const auto* motion = std::get_if<MTC::MotionSegment>(&step.action);
@@ -281,18 +285,18 @@ private:
         std::chrono::steady_clock::time_point now, bool force_ee_pose = false) {
         const auto scene = preview_.scene() ? preview_.scene() : initial_scene_;
         const auto& state = scene->getCurrentState();
-        const std::array<double, 6> joint_angles{
-            state.getVariablePosition("joint_1"), state.getVariablePosition("joint_2"),
-            state.getVariablePosition("joint_3"), state.getVariablePosition("joint_4"),
-            state.getVariablePosition("joint_5"), state.getVariablePosition("joint_6"),
-        };
-        const auto gripper = preview_.gripper_action();
+        const auto* arm_group = mtc_machine_.robot_model()->getJointModelGroup("alliance_arm");
+        const auto& joint_names = arm_group
+                                    ? arm_group->getActiveJointModelNames()
+                                    : mtc_machine_.robot_model()->getActiveJointModelNames();
 
         sensor_msgs::msg::JointState joints;
         joints.header.stamp = mtc_machine_.node()->now();
         joints.header.frame_id = "rmcs_arm_visual_sim";
-        joints.name = {"joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"};
-        joints.position.assign(joint_angles.begin(), joint_angles.end());
+        joints.name = joint_names;
+        joints.position.reserve(joint_names.size());
+        for (const auto& joint_name : joint_names)
+            joints.position.push_back(state.getVariablePosition(joint_name));
         joint_states_pub_->publish(joints);
 
         // RCLCPP_INFO_THROTTLE(

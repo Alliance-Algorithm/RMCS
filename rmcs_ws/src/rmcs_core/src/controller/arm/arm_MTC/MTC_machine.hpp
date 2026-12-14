@@ -126,6 +126,69 @@ public:
             task->setRobotModel(model_);
         else
             task->loadRobotModel(node_);
+
+        const auto resolve_tip_link = [&](const std::string& group_name) -> std::string {
+            const auto* group = task->getRobotModel()->getJointModelGroup(group_name);
+            if (!group || group->getLinkModelNames().empty())
+                throw std::invalid_argument("Planning group has no links: " + group_name);
+            return group->getLinkModelNames().back();
+        };
+        const auto replace_token = [](std::string& value, const std::string& tip_link) {
+            if (value.empty() || value == obstacle::kTipLinkToken)
+                value = tip_link;
+        };
+        const std::string task_tip_link = resolve_tip_link(config.group);
+        replace_token(config.ik_frame, task_tip_link);
+        for_each_stage(config.children, [&](StageConfig& stage) {
+            std::visit(
+                overloaded{
+                    [&](MoveToConfig& move) {
+                        if (move.use_ik_frame)
+                            replace_token(
+                                move.ik_frame, move.group.empty() ? task_tip_link
+                                                                  : resolve_tip_link(move.group));
+                    },
+                    [&](MoveRelativeConfig& move) {
+                        const auto tip =
+                            move.group.empty() ? task_tip_link : resolve_tip_link(move.group);
+                        replace_token(move.ik_frame, tip);
+                        if (auto* vec =
+                                std::get_if<geometry_msgs::msg::Vector3Stamped>(&move.direction))
+                            replace_token(vec->header.frame_id, tip);
+                        else if (auto* rot = std::get_if<RotationDirectionTarget>(&move.direction))
+                            replace_token(rot->frame_id, tip);
+                    },
+                    [&](LogPoseConfig& log) { replace_token(log.link, task_tip_link); },
+                    [&](ModifyPlanningSceneConfig& scene_cfg) {
+                        for (auto& operation : scene_cfg.operations) {
+                            std::visit(
+                                overloaded{
+                                    [](ObjectCollisionsConfig&) {},
+                                    [&](AllowCollisionsConfig& op) {
+                                        for (auto& link : op.links)
+                                            if (link == obstacle::kTipLinkToken)
+                                                link = task_tip_link;
+                                    },
+                                    [&](AttachObjectConfig& op) {
+                                        if (op.link == obstacle::kTipLinkToken)
+                                            op.link = task_tip_link;
+                                        for (auto& link : op.touch_links)
+                                            if (link == obstacle::kTipLinkToken)
+                                                link = task_tip_link;
+                                    },
+                                    [&](DetachObjectConfig& op) {
+                                        if (op.link == obstacle::kTipLinkToken)
+                                            op.link = task_tip_link;
+                                    },
+                                },
+                                operation);
+                        }
+                    },
+                    [](auto&) {},
+                },
+                stage.config);
+        });
+
         task->setProperty("group", config.group);
         task->setProperty("ik_frame", config.ik_frame);
         task->setTimeout(config.timeout);

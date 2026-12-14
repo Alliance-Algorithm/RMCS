@@ -95,10 +95,10 @@
     <child
       link="link_1" />
     <axis
-      xyz="0 0 -1" />
+      xyz="0 0 1" />
     <limit
-      lower="-3.1415926"
-      upper="3.1415926"
+      lower="-0.4014257"
+      upper="3.4033920"
       effort="30.0"
       velocity="10.0" />
   </joint>
@@ -153,10 +153,10 @@
     <child
       link="link_2" />
     <axis
-      xyz="0 0 1" />
+      xyz="0 0 -1" />
     <limit
-      lower="-3.1415926"
-      upper="3.1415926"
+      lower="-0.5235988"
+      upper="1.5707963"
       effort="30.0"
       velocity="10.0" />
   </joint>
@@ -213,8 +213,8 @@
     <axis
       xyz="0 0 -1" />
     <limit
-      lower="-3.1415926"
-      upper="3.1415926"
+      lower="-2.2689280"
+      upper="2.2689280"
       effort="30.0"
       velocity="10.0" />
   </joint>
@@ -271,8 +271,8 @@
     <axis
       xyz="0 0 1" />
     <limit
-      lower="-3.1415926"
-      upper="3.1415926"
+      lower="-1.5707963"
+      upper="1.0471976"
       effort="30.0"
       velocity="10.0" />
   </joint>
@@ -387,8 +387,8 @@
     <axis
       xyz="0 0 1" />
     <limit
-      lower="-3.1415926"
-      upper="3.1415926"
+      lower="-1.9547688"
+      upper="1.9547688"
       effort="30.0"
       velocity="10.0" />
   </joint>
@@ -396,8 +396,8 @@
     name="link_7">
     <inertial>
       <origin
-        xyz="-0.00364811638272451 -0.00262921429283441 -0.0506687181655617"
-        rpy="0 0 0" />
+        xyz="0.00262921429283441 -0.00364811638272451 0.04670648520548627"
+        rpy="0 0 1.5707963267948966" />
       <mass
         value="0.153375796115457" />
       <inertia
@@ -410,8 +410,8 @@
     </inertial>
     <visual>
       <origin
-        xyz="0 0 0"
-        rpy="0 0 0" />
+        xyz="0 0 0.09737520337104797"
+        rpy="0 0 1.5707963267948966" />
       <geometry>
         <mesh
           filename="package://arm_7dof_description/meshes/L7.STL" />
@@ -424,8 +424,8 @@
     </visual>
     <collision>
       <origin
-        xyz="0 0 0"
-        rpy="0 0 0" />
+        xyz="0 0 0.09737520337104797"
+        rpy="0 0 1.5707963267948966" />
       <geometry>
         <mesh
           filename="package://arm_7dof_description/meshes/L7.STL" />
@@ -436,14 +436,14 @@
     name="joint_7"
     type="revolute">
     <origin
-      xyz="0 0.00848959235991442 4.60000419610918E-05"
-      rpy="-1.5707963267949 0 0" />
+      xyz="0 -0.08888561101113355 4.60000419610918E-05"
+      rpy="-1.5707963267948966 -1.5707963267948966 0" />
     <parent
       link="link_6" />
     <child
       link="link_7" />
     <axis
-      xyz="0 0 -1" />
+      xyz="0 0 1" />
     <limit
       lower="-3.1415926"
       upper="3.1415926"

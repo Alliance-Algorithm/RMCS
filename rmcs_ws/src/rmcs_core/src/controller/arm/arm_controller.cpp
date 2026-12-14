@@ -557,7 +557,7 @@ private:
         cancel_execution();
     }
 
-    bool at_position(const std::array<double, 6>& position, double tolerance) const {
+    bool at_position(const std::vector<double>& position, double tolerance) const {
         for (std::size_t joint = 0; joint < 6; ++joint)
             if (!std::isfinite(*theta[joint])
                 || std::abs(*theta[joint] - position[joint]) > tolerance)
@@ -608,6 +608,7 @@ private:
         const double elapsed = std::chrono::duration<double>(now - run.started).count();
         if (motion) {
             const auto position = motion->sample(elapsed, run.cursor);
+
             for (std::size_t joint = 0; joint < 6; ++joint) {
                 if (!std::isfinite(*theta[joint]) || !std::isfinite(*joint_lower_limit_[joint])
                     || !std::isfinite(*joint_upper_limit_[joint])
