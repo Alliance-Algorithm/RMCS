@@ -228,13 +228,9 @@ public:
         return CanPacket8{result};
     }
 
-    static CanPacket8 jimi_enable_command() {
-        return CanPacket8{std::bit_cast<uint64_t>(JIMI_ENABLE)};
-    }
-    static CanPacket8 jimi_close_command() {
-        return CanPacket8{std::bit_cast<uint64_t>(JIMI_CLOSE)};
-    }
-    static CanPacket8 jimi_clear_error_command() {
+    static CanPacket8 enable_command() { return CanPacket8{std::bit_cast<uint64_t>(JIMI_ENABLE)}; }
+    static CanPacket8 close_command() { return CanPacket8{std::bit_cast<uint64_t>(JIMI_CLOSE)}; }
+    static CanPacket8 clear_error_command() {
         return CanPacket8{std::bit_cast<uint64_t>(JIMI_CLEAR_ERROR)};
     }
     int get_raw_angle() const { return raw_angle_; }

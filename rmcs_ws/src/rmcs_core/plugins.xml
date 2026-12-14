@@ -8,7 +8,7 @@
   <class type="rmcs_core::hardware::ClimberEngineer" base_class_type="rmcs_executor::Component">
     <description>Climber engineer hardware.</description>
   </class>
-  <class type="rmcs_core::hardware::AdjustableHeavy" base_class_type="rmcs_executor::Component">
+  <class type="rmcs_core::hardware::Tank" base_class_type="rmcs_executor::Component">
     <description>Adjustable heavy hardware.</description>
   </class>
   <class type="rmcs_core::controller::arm::ArmConfig" base_class_type="rmcs_executor::Component">

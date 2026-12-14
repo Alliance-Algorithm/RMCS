@@ -22,7 +22,8 @@ class RemoteControl {
 public:
     RemoteControl(rmcs_executor::Component& component, Dr16& dr16)
         : dr16_(dr16) {
-        component.register_input("/referee/image_transmission/vt13_frame", vt13_frame_input_);
+        component.register_input(
+            "/referee/image_transmission/vt13_frame", vt13_frame_input_, false);
 
         component.register_output(
             "/remote/joystick/right", joystick_right_output_, Eigen::Vector2d::Zero());
