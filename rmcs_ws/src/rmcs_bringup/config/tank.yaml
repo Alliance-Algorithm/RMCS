@@ -21,13 +21,13 @@ tank:
   ros__parameters:
     board_serial_arm_board: ""
     joint1_zero_point: 0
-    joint2_zero_point: 0
-    joint3_zero_point: 0
-    joint4_zero_point: 0
-    joint5_zero_point: 0
-    joint6_zero_point: 0
-    joint7_zero_point: 0
-    gripper_zero_point: 0
+    joint2_zero_point: 2363
+    joint3_zero_point: 27996
+    joint4_zero_point: 36635
+    joint5_zero_point: 8622
+    joint6_zero_point: 32281
+    joint7_zero_point: 62727
+    gripper_zero_point: 11398
 
 arm_solver:
   ros__parameters:
