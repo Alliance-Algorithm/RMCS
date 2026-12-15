@@ -224,36 +224,43 @@ private:
             auto switch_left = dr16_.switch_left();
             auto switch_right = dr16_.switch_right();
 
-            static bool is_jimi_enable{false};
+            static int enable_step = 0;
+            static bool even = false;
 
             if ((switch_left == rmcs_msgs::Switch::UNKNOWN
                  || switch_right == rmcs_msgs::Switch::UNKNOWN)
                 || (switch_left == rmcs_msgs::Switch::DOWN
                     && switch_right == rmcs_msgs::Switch::DOWN)) {
                 auto tx = board_->start_transmit();
+                (..., tx.can_transmit(
+                    Spec::kCans.kCan0,
+                    {.can_id = motors.get_close_id(), .can_data = motors.close_command().as_bytes()}));
 
-                for (int i = 0; i < 20; i++)
-                    (..., tx.can_transmit(
-                              Spec::kCans.kCan0, {.can_id = motors.get_close_id(),
-                                                  .can_data = motors.close_command().as_bytes()}));
-
-                is_jimi_enable = false;
+                enable_step = 0;
+                even = false;
                 return;
             }
-            if (!is_jimi_enable) {
-                auto tx = board_->start_transmit();
-                for (int i = 0; i < 20; i++)
-                    (...,
-                     tx.can_transmit(
-                         Spec::kCans.kCan0, {.can_id = motors.get_clear_error_id(),
-                                             .can_data = motors.clear_error_command().as_bytes()}));
-                for (int i = 0; i < 20; i++)
-                    (..., tx.can_transmit(
-                              Spec::kCans.kCan0, {.can_id = motors.get_enable_id(),
-                                                  .can_data = motors.enable_command().as_bytes()}));
 
-                is_jimi_enable = !is_jimi_enable;
+            constexpr int kClearErrorCount = 5;
+            constexpr int kEnableCount = 5;
+            if (enable_step >= kClearErrorCount + kEnableCount)
+                return;
+
+            even = !even;
+            if (!even)
+                return;
+
+            auto tx = board_->start_transmit();
+            if (enable_step < kClearErrorCount) {
+                (..., tx.can_transmit(
+                    Spec::kCans.kCan0,
+                    {.can_id = motors.get_clear_error_id(), .can_data = motors.clear_error_command().as_bytes()}));
+            } else {
+                (..., tx.can_transmit(
+                    Spec::kCans.kCan0,
+                    {.can_id = motors.get_enable_id(), .can_data = motors.enable_command().as_bytes()}));
             }
+            ++enable_step;
         }
 
     protected:
