@@ -3,45 +3,80 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <iterator>
 #include <numbers>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_utility/normalize_angle.hpp>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_set>
+#include <vector>
 namespace rmcs_core::controller::arm {
 
 class ArmSolver final
     : public rmcs_executor::Component
     , public rclcpp::Node {
 
-    static constexpr std::size_t num_axis = 6;
-    using TorqueVec = Eigen::Array<double, num_axis, 1>;
+    using TorqueVec = Eigen::ArrayXd;
 
 public:
     explicit ArmSolver()
         : Node(
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
-        , joint_angle_pid_controller{
-              pid::PidCalculator(this->get_parameter("joint_1_angle_kp").as_double(), this->get_parameter("joint_1_angle_ki").as_double(), this->get_parameter("joint_1_angle_kd").as_double()), // joint_1
-              pid::PidCalculator(this->get_parameter("joint_2_angle_kp").as_double(), this->get_parameter("joint_2_angle_ki").as_double(), this->get_parameter("joint_2_angle_kd").as_double()), // joint_2
-              pid::PidCalculator(this->get_parameter("joint_3_angle_kp").as_double(), this->get_parameter("joint_3_angle_ki").as_double(), this->get_parameter("joint_3_angle_kd").as_double()), // joint_3
-              pid::PidCalculator(this->get_parameter("joint_4_angle_kp").as_double(), this->get_parameter("joint_4_angle_ki").as_double(), this->get_parameter("joint_4_angle_kd").as_double()), // joint_4
-              pid::PidCalculator(this->get_parameter("joint_5_angle_kp").as_double(), this->get_parameter("joint_5_angle_ki").as_double(), this->get_parameter("joint_5_angle_kd").as_double()), // joint_5
-              pid::PidCalculator(this->get_parameter("joint_6_angle_kp").as_double(), this->get_parameter("joint_6_angle_ki").as_double(), this->get_parameter("joint_6_angle_kd").as_double()), // joint_6
-          }
-        , joint_vel_pid_controller{
-              pid::PidCalculator(this->get_parameter("joint_1_vel_kp").as_double(), this->get_parameter("joint_1_vel_ki").as_double(), this->get_parameter("joint_1_vel_kd").as_double()), // joint_1
-              pid::PidCalculator(this->get_parameter("joint_2_vel_kp").as_double(), this->get_parameter("joint_2_vel_ki").as_double(), this->get_parameter("joint_2_vel_kd").as_double()), // joint_2
-              pid::PidCalculator(this->get_parameter("joint_3_vel_kp").as_double(), this->get_parameter("joint_3_vel_ki").as_double(), this->get_parameter("joint_3_vel_kd").as_double()), // joint_3
-              pid::PidCalculator(this->get_parameter("joint_4_vel_kp").as_double(), this->get_parameter("joint_4_vel_ki").as_double(), this->get_parameter("joint_4_vel_kd").as_double()), // joint_4
-              pid::PidCalculator(this->get_parameter("joint_5_vel_kp").as_double(), this->get_parameter("joint_5_vel_ki").as_double(), this->get_parameter("joint_5_vel_kd").as_double()), // joint_5
-              pid::PidCalculator(this->get_parameter("joint_6_vel_kp").as_double(), this->get_parameter("joint_6_vel_ki").as_double(), this->get_parameter("joint_6_vel_kd").as_double()), // joint_6
-          } {
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        , num_axis_(get_parameter("num_axis").as_int())
+        , joint_control_torque(num_axis_)
+        , joint_target_theta(num_axis_)
+        , joint_lower_limit(num_axis_)
+        , joint_upper_limit(num_axis_)
+        , joint_friction(num_axis_)
+        , joint_velocity(num_axis_)
+        , joint_theta(num_axis_)
+        , link_mass(num_axis_)
+        , link_length(num_axis_)
+        , link_com(num_axis_) {
+        if (num_axis_ <= 0)
+            throw std::invalid_argument("Parameter 'num_axis' must be positive");
+
+        tau_cmd_.resize(num_axis_);
+        tau_term_.resize(num_axis_);
+        joint_vel_.resize(num_axis_);
+        tau_c_.resize(num_axis_);
+        speed_threshold_.resize(num_axis_);
+
+        joint_angle_pid_controller.reserve(num_axis_);
+        joint_vel_pid_controller.reserve(num_axis_);
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            const std::string joint_param_prefix = "joint_" + std::to_string(i + 1);
+            joint_angle_pid_controller.push_back(
+                pid::make_pid_calculator(*this, joint_param_prefix + "_angle_", 0.0, 0.0, 0.0));
+            joint_vel_pid_controller.push_back(
+                pid::make_pid_calculator(*this, joint_param_prefix + "_vel_", 0.0, 0.0, 0.0));
+        }
+
+        if (this->has_parameter("friction_speed_threshold")) {
+            const auto thresholds =
+                this->get_parameter("friction_speed_threshold").as_double_array();
+            if (std::ssize(thresholds) != num_axis_)
+                throw std::invalid_argument(
+                    "Parameter 'friction_speed_threshold' length must match 'num_axis'");
+            for (int64_t i = 0; i < num_axis_; ++i) {
+                if (!(thresholds[i] > 0.0))
+                    throw std::invalid_argument(
+                        "Parameter 'friction_speed_threshold' entries must be positive");
+                speed_threshold_(i) = thresholds[i];
+            }
+        } else if (num_axis_ == 6) {
+            speed_threshold_ << 0.6, 0.2, 0.5, 0.6, 0.6, 0.6;
+        } else {
+            speed_threshold_.fill(0.6);
+        }
+
+        for (int64_t i = 0; i < num_axis_; ++i) {
             const std::string joint_prefix = "/arm/joint_" + std::to_string(i + 1);
             register_input(joint_prefix + "/theta", joint_theta[i]);
             register_input(joint_prefix + "/target_theta", joint_target_theta[i]);
@@ -53,7 +88,7 @@ public:
             register_output(joint_prefix + "/motor/control_torque", joint_control_torque[i], NAN);
         }
 
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        for (int64_t i = 0; i < num_axis_; ++i) {
             const std::string link_prefix = "/arm/link_" + std::to_string(i + 1);
             register_input(link_prefix + "/mass", link_mass[i]);
             register_input(link_prefix + "/com", link_com[i]);
@@ -71,8 +106,7 @@ public:
     void update() override {
         if (!*is_loaded)
             return;
-        TorqueVec tau_cmd;
-        tau_cmd.setZero();
+        tau_cmd_.setZero();
         if (*is_arm_enable) {
             if (!last_arm_enable_) {
                 for (auto& pid : joint_angle_pid_controller)
@@ -81,23 +115,24 @@ public:
                     pid.reset();
             }
             for (auto fn : controller_list) {
-                tau_cmd += (this->*fn)();
+                (this->*fn)(tau_term_);
+                tau_cmd_ += tau_term_;
             }
         } else {
-            tau_cmd = calculate_zero_torque();
+            calculate_zero_torque(tau_cmd_);
         }
         last_arm_enable_ = *is_arm_enable;
-        for (std::size_t i = 0; i < num_axis; ++i) {
-            *joint_control_torque[i] = tau_cmd(i);
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            *joint_control_torque[i] = tau_cmd_(i);
         }
         //*joint_control_torque[5] = NAN;
     }
 
 private:
-    using controller_type = TorqueVec (ArmSolver::*)();
+    using controller_type = void (ArmSolver::*)(TorqueVec&);
 
-    TorqueVec calculate_pid() {
-        auto clamp_target_theta = [this](std::size_t idx, double target_theta) {
+    void calculate_pid(TorqueVec& tau_pid) {
+        auto clamp_target_theta = [this](int64_t idx, double target_theta) {
             const double lower_limit = *joint_lower_limit[idx];
             const double upper_limit = *joint_upper_limit[idx];
             const double clamped_target = std::clamp(target_theta, lower_limit, upper_limit);
@@ -105,10 +140,9 @@ private:
             return clamped_target;
         };
 
-        TorqueVec tau_pid;
         tau_pid.setZero();
 
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        for (int64_t i = 0; i < num_axis_; ++i) {
             const double current_theta = *joint_theta[i];
             const double target_theta = clamp_target_theta(i, *joint_target_theta[i]);
             const double current_vel = *joint_velocity[i];
@@ -119,34 +153,38 @@ private:
 
             tau_pid(i) = joint_vel_pid_controller[i].update(vel_error);
         }
-
-        return tau_pid;
     }
-    TorqueVec calculate_friction_compensation() {
+    void calculate_friction_compensation(TorqueVec& tau_f) {
         // tau_f = tau_c * tanh(dq / v0)
-        // joint1, joint5, joint6 = 0  (manually disabled, feel was not good)
+        // joint1, joint5, joint6 = 0 on 6-DOF (manually disabled, feel was not good)
         // no viscous friction
 
-        TorqueVec joint_vel, tau_c;
-        for (std::size_t i = 0; i < num_axis; ++i) {
-            joint_vel(i) = *joint_velocity[i];
-            tau_c(i) = *joint_friction[i];
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            joint_vel_(i) = *joint_velocity[i];
+            tau_c_(i) = *joint_friction[i];
         }
 
-        TorqueVec speed_threshold;
-        speed_threshold << 0.6, 0.2, 0.5, 0.6, 0.6, 0.6;
+        tau_f = tau_c_ * (joint_vel_ / speed_threshold_).tanh();
 
-        TorqueVec tau_f = tau_c * (joint_vel / speed_threshold).tanh();
-
-        tau_f(0) = 0.0;
-        // tau_f(1) = 0.0;
-        tau_f(4) = 0.0;
-        tau_f(5) = 0.0;
-
-        return tau_f;
+        if (num_axis_ == 6) {
+            tau_f(0) = 0.0;
+            // tau_f(1) = 0.0;
+            tau_f(4) = 0.0;
+            tau_f(5) = 0.0;
+        }
     }
 
-    TorqueVec calculate_gravity_compensation() {
+    void calculate_gravity_compensation(TorqueVec& tau_g) {
+        tau_g.setZero();
+        if (num_axis_ != 6) {
+            RCLCPP_WARN_ONCE(
+                get_logger(),
+                "Analytical gravity compensation only supports 6 axes; outputting zero gravity "
+                "torque for %lld axes",
+                static_cast<long long>(num_axis_));
+            return;
+        }
+
         // The gravity compensation theoretical calculation for joint1 and joint6 is 0.
         static constexpr double g = 9.81;
         static constexpr double reverse = -1.0;
@@ -186,21 +224,12 @@ private:
         const double i_2 = -(l1 * sin(theta_1) + l2 * s12 + k);
         const double joint2_tau_g = (k_2 + j_2 * mass_2 + i_2 * mass_3) * g;
 
-        TorqueVec tau_g;
-        tau_g.setZero();
-
         tau_g(1) = reverse * joint2_tau_g;
         tau_g(2) = reverse * joint_3_tau_g;
         tau_g(3) = joint_4_tau_g;
         tau_g(4) = reverse * joint_5_tau_g;
-
-        return tau_g;
     }
-    TorqueVec calculate_zero_torque() {
-        TorqueVec tau;
-        tau.fill(NAN);
-        return tau;
-    }
+    void calculate_zero_torque(TorqueVec& tau) { tau.fill(NAN); }
 
     static constexpr std::array<std::tuple<std::string_view, controller_type>, 4> term_table_{
         {{"gravity", &ArmSolver::calculate_gravity_compensation},
@@ -241,20 +270,27 @@ private:
             }
         }
     }
-    std::array<pid::PidCalculator, num_axis> joint_angle_pid_controller;
-    std::array<pid::PidCalculator, num_axis> joint_vel_pid_controller;
+    const int64_t num_axis_;
+    TorqueVec tau_cmd_;
+    TorqueVec tau_term_;
+    TorqueVec joint_vel_;
+    TorqueVec tau_c_;
+    TorqueVec speed_threshold_;
 
-    std::array<OutputInterface<double>, num_axis> joint_control_torque;
+    std::vector<pid::PidCalculator> joint_angle_pid_controller;
+    std::vector<pid::PidCalculator> joint_vel_pid_controller;
 
-    std::array<InputInterface<double>, num_axis> joint_target_theta;
-    std::array<InputInterface<double>, num_axis> joint_lower_limit;
-    std::array<InputInterface<double>, num_axis> joint_upper_limit;
-    std::array<InputInterface<double>, num_axis> joint_friction;
-    std::array<InputInterface<double>, num_axis> joint_velocity;
-    std::array<InputInterface<double>, num_axis> joint_theta;
-    std::array<InputInterface<double>, num_axis> link_mass;
-    std::array<InputInterface<double>, num_axis> link_length;
-    std::array<InputInterface<Eigen::Vector3d>, num_axis> link_com;
+    std::vector<OutputInterface<double>> joint_control_torque;
+
+    std::vector<InputInterface<double>> joint_target_theta;
+    std::vector<InputInterface<double>> joint_lower_limit;
+    std::vector<InputInterface<double>> joint_upper_limit;
+    std::vector<InputInterface<double>> joint_friction;
+    std::vector<InputInterface<double>> joint_velocity;
+    std::vector<InputInterface<double>> joint_theta;
+    std::vector<InputInterface<double>> link_mass;
+    std::vector<InputInterface<double>> link_length;
+    std::vector<InputInterface<Eigen::Vector3d>> link_com;
 
     InputInterface<Eigen::Vector3d> joint4_position;
     InputInterface<bool> is_arm_enable;

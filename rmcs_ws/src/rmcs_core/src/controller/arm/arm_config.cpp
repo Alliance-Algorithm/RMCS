@@ -3,7 +3,8 @@
 #include <Eigen/Dense>
 #include <array>
 #include <cmath>
-#include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <rclcpp/logging.hpp>
@@ -12,8 +13,10 @@
 #include <rclcpp/subscription.hpp>
 #include <rclcpp/visibility_control.hpp>
 #include <rmcs_executor/component.hpp>
+#include <stdexcept>
 #include <string>
 #include <urdf/model.h>
+#include <vector>
 namespace rmcs_core::controller::arm {
 class ArmConfig
     : public rmcs_executor::Component
@@ -23,21 +26,27 @@ public:
         : Node(
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
-        , link{
-              Link(*this, "/arm/link_1"), Link(*this, "/arm/link_2"), Link(*this, "/arm/link_3"),
-              Link(*this, "/arm/link_4"), Link(*this, "/arm/link_5"), Link(*this, "/arm/link_6"),
-          }
-          ,joint{
-              Joint(*this, "/arm/joint_1"), Joint(*this, "/arm/joint_2"), Joint(*this, "/arm/joint_3"),
-              Joint(*this, "/arm/joint_4"), Joint(*this, "/arm/joint_5"), Joint(*this, "/arm/joint_6"),
-          } {
+        , num_axis_(get_parameter("num_axis").as_int())
+        , joint_motor_angle(num_axis_)
+        , joint_motor_velocity(num_axis_)
+        , joint_motor_torque(num_axis_) {
+        if (num_axis_ <= 0)
+            throw std::invalid_argument("Parameter 'num_axis' must be positive");
+        joint_names_.reserve(num_axis_);
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            const auto index = std::to_string(i + 1);
+            link.emplace_back(*this, "/arm/link_" + index);
+            joint.emplace_back(*this, "/arm/joint_" + index);
+            joint_names_.push_back("joint_" + index);
+        }
+
         arm_urdf_sub = this->create_subscription<std_msgs::msg::String>(
             "/robot_description", rclcpp::QoS(1).transient_local().reliable(),
             [this](const std_msgs::msg::String::ConstSharedPtr& msg) { this->load_urdf(msg); });
         joint_states_pub =
             this->create_publisher<sensor_msgs::msg::JointState>("/joint_states", 10);
 
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        for (int64_t i = 0; i < num_axis_; ++i) {
             register_input(
                 "/arm/joint_" + std::to_string(i + 1) + "/motor/angle", joint_motor_angle[i]);
             register_input(
@@ -51,48 +60,45 @@ public:
 
     void update() override {
         std::lock_guard<std::mutex> lock(data_mutex_);
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        for (int64_t i = 0; i < num_axis_; ++i) {
             const double angle = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
             joint[i].update(angle, *joint_motor_velocity[i], *joint_motor_torque[i]);
         }
-      static std::size_t count{0};  
-      if(++count >=9){
-        sensor_msgs::msg::JointState msg;
-        msg.header.stamp    = this->now();
-        msg.header.frame_id = "base_link";
-        msg.name            = {"joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"};
-        msg.position        = {
-            *joint_motor_angle[0],
-            *joint_encode_angle,
-            *joint_motor_angle[2],
-            *joint_motor_angle[3],
-            *joint_motor_angle[4],
-            *joint_motor_angle[5]};
-        msg.velocity        = {
-            *joint_motor_velocity[0],
-            *joint_motor_velocity[1],
-            *joint_motor_velocity[2],
-            *joint_motor_velocity[3],
-            *joint_motor_velocity[4],
-            *joint_motor_velocity[5]};
-        joint_states_pub->publish(msg);
-    count = 0;  
-    }
+        static int count{0};
+        if (++count >= 9) {
+            sensor_msgs::msg::JointState msg;
+            msg.header.stamp    = this->now();
+            msg.header.frame_id = "base_link";
+            msg.name            = joint_names_;
+            msg.position.resize(num_axis_);
+            msg.velocity.resize(num_axis_);
+            for (int64_t i = 0; i < num_axis_; ++i) {
+                msg.position[i] = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+                msg.velocity[i] = *joint_motor_velocity[i];
+            }
+            joint_states_pub->publish(msg);
+            count = 0;
+        }
     }
 
 private:
-    static constexpr std::size_t num_axis = 6;
+    const int64_t num_axis_;
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_states_pub;
 
     void modify_link_length(const urdf::Model& model) {
-        link[0].load_length(model.getJoint("joint_2")->parent_to_joint_origin_transform.position.z);
-        link[1].load_length(model.getJoint("joint_3")->parent_to_joint_origin_transform.position.y);
-        link[2].load_length(model.getJoint("joint_4")->parent_to_joint_origin_transform.position.x);
-        link[3].load_length(
-            model.getJoint("joint_4")->parent_to_joint_origin_transform.position.y
-            + model.getJoint("joint_5")->parent_to_joint_origin_transform.position.z);
-        link[4].load_length(0.0);
-        link[5].load_length(model.getJoint("joint_6")->parent_to_joint_origin_transform.position.y);
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            if (i + 1 < num_axis_) {
+                const auto next_joint = model.getJoint("joint_" + std::to_string(i + 2));
+                if (next_joint) {
+                    const auto& p = next_joint->parent_to_joint_origin_transform.position;
+                    link[i].load_length(std::hypot(p.x, p.y, p.z));
+                } else {
+                    link[i].load_length(0.0);
+                }
+            } else {
+                link[i].load_length(0.0);
+            }
+        }
     }
 
     class Link {
@@ -188,7 +194,7 @@ private:
             RCLCPP_ERROR(get_logger(), "URDF parse failed");
             return;
         }
-        for (std::size_t i = 0; i < num_axis; ++i) {
+        for (int64_t i = 0; i < num_axis_; ++i) {
             const std::string link_name = "link_" + std::to_string(i + 1);
             auto link_urdf              = model.getLink(link_name);
             if (!link_urdf) {
@@ -243,15 +249,16 @@ private:
     };
 
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr arm_urdf_sub;
-    std::array<Link, num_axis> link;
-    std::array<Joint, num_axis> joint;
+    std::deque<Link> link;
+    std::deque<Joint> joint;
+    std::vector<std::string> joint_names_;
 
     OutputInterface<bool> is_load;
     std::mutex data_mutex_;
 
-    std::array<InputInterface<double>, num_axis> joint_motor_angle;
-    std::array<InputInterface<double>, num_axis> joint_motor_velocity;
-    std::array<InputInterface<double>, num_axis> joint_motor_torque;
+    std::vector<InputInterface<double>> joint_motor_angle;
+    std::vector<InputInterface<double>> joint_motor_velocity;
+    std::vector<InputInterface<double>> joint_motor_torque;
     InputInterface<double> joint_encode_angle;
 };
 } // namespace rmcs_core::controller::arm

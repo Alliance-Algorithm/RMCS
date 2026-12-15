@@ -2,6 +2,11 @@ rmcs_bringup:
   ros__parameters:
     arm_type: "arm_7dof"
 
+/**:
+  # 理论上可以修改启动脚本直接从上面的 arm_type 决定轴数，但是有点复杂所以就这样吧（
+  ros__parameters:
+    num_axis: 7
+
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
