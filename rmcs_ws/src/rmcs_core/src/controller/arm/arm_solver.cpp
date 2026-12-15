@@ -1,10 +1,18 @@
 #include "controller/pid/pid_calculator.hpp"
+#include "std_msgs/msg/string.hpp"
 #include <Eigen/Dense>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <kdl/chain.hpp>
+#include <kdl/chaindynparam.hpp>
+#include <kdl/jntarray.hpp>
+#include <kdl/tree.hpp>
+#include <kdl_parser/kdl_parser.hpp>
+#include <memory>
 #include <numbers>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -13,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 namespace rmcs_core::controller::arm {
@@ -22,6 +31,11 @@ class ArmSolver final
     , public rclcpp::Node {
 
     using TorqueVec = Eigen::ArrayXd;
+
+    struct KdlModel {
+        KDL::Chain chain;
+        std::vector<unsigned int> q_index;
+    };
 
 public:
     explicit ArmSolver()
@@ -47,6 +61,8 @@ public:
         joint_vel_.resize(num_axis_);
         tau_c_.resize(num_axis_);
         speed_threshold_.resize(num_axis_);
+        kdl_q_.resize(static_cast<unsigned int>(num_axis_));
+        kdl_tau_g_.resize(static_cast<unsigned int>(num_axis_));
 
         joint_angle_pid_controller.reserve(num_axis_);
         joint_vel_pid_controller.reserve(num_axis_);
@@ -95,6 +111,10 @@ public:
             register_input(link_prefix + "/length", link_length[i]);
         }
 
+        urdf_subscription_ = this->create_subscription<std_msgs::msg::String>(
+            "/robot_description", rclcpp::QoS(1).transient_local().reliable(),
+            [this](const std_msgs::msg::String::ConstSharedPtr& msg) { load_kdl_model(msg->data); });
+
         register_input("urdf_loaded", is_loaded);
         register_input("/arm/joint_4/position", joint4_position);
         register_input("/arm/enable_flag", is_arm_enable);
@@ -104,8 +124,22 @@ public:
     }
 
     void update() override {
-        if (!*is_loaded)
+        const auto model = latest_received_model_.load(std::memory_order_acquire);
+
+        if (!*is_loaded || !model) {
+            for (int64_t i = 0; i < num_axis_; ++i)
+                *joint_control_torque[i] = NAN;
+            last_arm_enable_ = false;
             return;
+        }
+
+        if (in_use_model_ != model) {
+            in_use_dyn_param_.reset();
+            in_use_model_ = model;
+            in_use_dyn_param_ = std::make_unique<KDL::ChainDynParam>(
+                in_use_model_->chain, KDL::Vector(0.0, 0.0, -9.81));
+        }
+
         tau_cmd_.setZero();
         if (*is_arm_enable) {
             if (!last_arm_enable_) {
@@ -130,6 +164,59 @@ public:
 
 private:
     using controller_type = void (ArmSolver::*)(TorqueVec&);
+
+    void load_kdl_model(const std::string& urdf_xml) {
+        auto building_model = std::make_shared<KdlModel>();
+
+        try {
+            KDL::Tree tree;
+            if (!kdl_parser::treeFromString(urdf_xml, tree))
+                throw std::runtime_error("kdl_parser::treeFromString failed");
+
+            const std::string tip_link = "link_" + std::to_string(num_axis_);
+            if (!tree.getChain("base_link", tip_link, building_model->chain))
+                throw std::runtime_error("KDL::Tree::getChain failed: base_link -> " + tip_link);
+
+            const auto& chain = building_model->chain;
+            const auto expected_joints = static_cast<unsigned int>(num_axis_);
+            if (chain.getNrOfJoints() != expected_joints) {
+                throw std::runtime_error(
+                    "Expected a " + std::to_string(num_axis_) + "-DOF KDL chain, but got "
+                    + std::to_string(chain.getNrOfJoints()) + " joints");
+            }
+
+            std::unordered_map<std::string, unsigned int> joint_indices;
+            joint_indices.reserve(chain.getNrOfJoints());
+            unsigned int next_q_index = 0;
+            for (unsigned int s = 0; s < chain.getNrOfSegments(); ++s) {
+                const auto& joint = chain.getSegment(s).getJoint();
+                if (joint.getType() != KDL::Joint::Fixed) {
+                    joint_indices.emplace(joint.getName(), next_q_index++);
+                }
+            }
+
+            building_model->q_index.resize(num_axis_);
+            for (int64_t i = 0; i < num_axis_; ++i) {
+                const std::string joint_name = "joint_" + std::to_string(i + 1);
+                const auto it = joint_indices.find(joint_name);
+                if (it == joint_indices.end())
+                    throw std::runtime_error("KDL joint not found in chain: " + joint_name);
+
+                building_model->q_index[i] = it->second;
+                RCLCPP_INFO(
+                    this->get_logger(), "KDL joint[%lld]: name=%s, q_index=%u",
+                    static_cast<long long>(i), joint_name.c_str(), it->second);
+            }
+
+            RCLCPP_INFO(
+                get_logger(), "KDL model loaded: segments=%u, joints=%u (base_link -> %s)",
+                chain.getNrOfSegments(), chain.getNrOfJoints(), tip_link.c_str());
+
+            latest_received_model_.store(building_model, std::memory_order_release);
+        } catch (const std::exception& err) {
+            RCLCPP_ERROR(this->get_logger(), "KDL URDF parse failed: %s", err.what());
+        }
+    }
 
     void calculate_pid(TorqueVec& tau_pid) {
         auto clamp_target_theta = [this](int64_t idx, double target_theta) {
@@ -171,6 +258,29 @@ private:
             // tau_f(1) = 0.0;
             tau_f(4) = 0.0;
             tau_f(5) = 0.0;
+        }
+    }
+
+    void calculate_gravity_compensation_with_kdl(TorqueVec& tau_g) {
+        tau_g.setZero();
+
+        if (!in_use_model_ || !in_use_dyn_param_)
+            return;
+
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            const double theta = *joint_theta[i];
+            kdl_q_(in_use_model_->q_index[i]) = std::isfinite(theta) ? theta : 0.0;
+        }
+
+        const int ret = in_use_dyn_param_->JntToGravity(kdl_q_, kdl_tau_g_);
+        if (ret != KDL::SolverI::E_NOERROR) {
+            RCLCPP_ERROR_THROTTLE(
+                get_logger(), *get_clock(), 1000, "KDL JntToGravity failed with error %d", ret);
+            return;
+        }
+
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            tau_g(i) = kdl_tau_g_(in_use_model_->q_index[i]);
         }
     }
 
@@ -231,8 +341,9 @@ private:
     }
     void calculate_zero_torque(TorqueVec& tau) { tau.fill(NAN); }
 
-    static constexpr std::array<std::tuple<std::string_view, controller_type>, 4> term_table_{
+    static constexpr std::array<std::tuple<std::string_view, controller_type>, 5> term_table_{
         {{"gravity", &ArmSolver::calculate_gravity_compensation},
+         {"gravity_kdl", &ArmSolver::calculate_gravity_compensation_with_kdl},
          {"pid", &ArmSolver::calculate_pid},
          {"friction", &ArmSolver::calculate_friction_compensation},
          {"zero_torque", &ArmSolver::calculate_zero_torque}}};
@@ -264,13 +375,20 @@ private:
             if (!matched) {
                 RCLCPP_ERROR(
                     this->get_logger(),
-                    "Unknown enable_terms entry: '%s' (allowed: gravity, pid, friction, "
-                    "zero_torque)",
+                    "Unknown enable_terms entry: '%s' (allowed: gravity, gravity_kdl, pid, "
+                    "friction, zero_torque)",
                     l.c_str());
             }
         }
     }
     const int64_t num_axis_;
+    std::atomic<std::shared_ptr<const KdlModel>> latest_received_model_{nullptr};
+    std::shared_ptr<const KdlModel> in_use_model_;
+    std::unique_ptr<KDL::ChainDynParam> in_use_dyn_param_;
+    KDL::JntArray kdl_q_;
+    KDL::JntArray kdl_tau_g_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr urdf_subscription_;
+
     TorqueVec tau_cmd_;
     TorqueVec tau_term_;
     TorqueVec joint_vel_;

@@ -37,6 +37,8 @@
   <depend>moveit_visual_tools</depend>
   <depend>graph_msgs</depend>
   <depend>urdf</depend>
+  <depend>kdl_parser</depend>
+  <depend>orocos_kdl_vendor</depend>
   <depend>tl_expected</depend>
   <depend>Eigen3</depend>
   <depend>mavlink</depend>

@@ -12,6 +12,10 @@ rmcs_executor:
     update_rate: 1000.0
     components:
       - rmcs_core::hardware::Tank -> tank
+      - rmcs_core::controller::arm::ArmConfig -> arm_config
+      - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
+      - rmcs_core::controller::arm::ArmSolver -> arm_solver
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
 
 tank:
   ros__parameters:
@@ -24,3 +28,29 @@ tank:
     joint6_zero_point: 0
     joint7_zero_point: 0
     gripper_zero_point: 0
+
+arm_solver:
+  ros__parameters:
+    controller_list: [gravity_kdl]
+
+value_broadcaster:
+  ros__parameters:
+    forward_list:
+      - "/arm/joint_2/theta"
+      - "/arm/joint_3/theta"
+      - "/arm/joint_4/theta"
+      - "/arm/joint_5/theta"
+      - "/arm/joint_6/theta"
+      - "/arm/joint_7/theta"
+      - "/arm/joint_2/motor/torque"
+      - "/arm/joint_3/motor/torque"
+      - "/arm/joint_4/motor/torque"
+      - "/arm/joint_5/motor/torque"
+      - "/arm/joint_6/motor/torque"
+      - "/arm/joint_7/motor/torque"
+      - "/arm/joint_2/motor/control_torque"
+      - "/arm/joint_3/motor/control_torque"
+      - "/arm/joint_4/motor/control_torque"
+      - "/arm/joint_5/motor/control_torque"
+      - "/arm/joint_6/motor/control_torque"
+      - "/arm/joint_7/motor/control_torque"
