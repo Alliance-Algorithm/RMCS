@@ -64,17 +64,17 @@ private:
     void calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             this->get_logger(),
-            "\njoint_1:%d\njoint_2:%d\njoint_3:%d\njoint_4:%d\njoint_5:%d\njoint_6:"
+            "\njoint_1:%d\njoint_2:%u\njoint_3:%d\njoint_4:%d\njoint_5:%d\njoint_6:"
             "%d\njoint_7:%d\ngripper:%d",
             std::get<device::LKMotor>(arm_board_.joint_[0]).get_raw_angle(),
-            std::get<device::LKMotor>(arm_board_.joint_[1]).get_raw_angle(),
+            arm_board_.encoder_.get_raw_angle(),
             std::get<device::JimiDynamic>(arm_board_.joint_[2]).get_raw_angle(),
             std::get<device::JimiDynamic>(arm_board_.joint_[3]).get_raw_angle(),
             std::get<device::LKMotor>(arm_board_.joint_[4]).get_raw_angle(),
             std::get<device::LKMotor>(arm_board_.joint_[5]).get_raw_angle(),
             std::get<device::LKMotor>(arm_board_.joint_[6]).get_raw_angle(),
             arm_board_.gripper_.get_raw_angle());
-    };
+    }
 
     rclcpp::Logger logger_;
     class TankCommand : public rmcs_executor::Component {
@@ -107,7 +107,8 @@ private:
                      JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_5/motor"},
                      JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_6/motor"},
                      JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_7/motor"},}
-            , gripper_(tank, tank_command, "/arm/gripper/motor"),encoder_(tank, "/arm/encoder") {
+            , gripper_(tank, tank_command, "/arm/gripper/motor")
+            , encoder_(tank, "/arm/joint_2/encoder") {
 
             std::get<device::LKMotor>(joint_[0]).configure(
                 device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}
@@ -153,8 +154,8 @@ private:
         ~ArmBoard() final {}
 
         void update() {
-
             update_motor();
+            encoder_.update();
             dr16_.update_status();
         }
         void command() {
@@ -215,6 +216,7 @@ private:
             for (auto& motor_id : joint_) {
                 std::visit([](auto& motor) { motor.update(); }, motor_id);
             }
+            gripper_.update();
         }
 
         template <typename... JimiMotors>
