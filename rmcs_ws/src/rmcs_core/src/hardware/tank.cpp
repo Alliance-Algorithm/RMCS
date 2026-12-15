@@ -184,7 +184,7 @@ private:
                                                         .generate_torque_command()
                                                         .as_bytes()});
                 tx.can_transmit(
-                    Spec::kCans.kCan1, {.can_id = 0x146,
+                    Spec::kCans.kCan1, {.can_id = 0x141,
                                         .can_data = std::get<device::LKMotor>(joint_[5])
                                                         .generate_torque_command()
                                                         .as_bytes()});
@@ -257,18 +257,12 @@ private:
         }
 
     protected:
-        void can_receive_callback(
-            [[maybe_unused]] const Spec::Can& can,
-            [[maybe_unused]] const View::Can& data) override {
-
+        void can_receive_callback(const Spec::Can& can, const View::Can& data) override {
             if (data.is_fdcan || data.is_extended_can_id || data.is_remote_transmission)
                 [[unlikely]]
                 return;
 
-            for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
-                if (can != Spec::kCans[i])
-                    continue;
-
+            if (can == Spec::kCans.kCan0) {
                 switch (data.can_id) {
                 case 0x141: std::get<device::LKMotor>(joint_[0]).store_status(data.can_data); break;
                 case 0x142: std::get<device::LKMotor>(joint_[1]).store_status(data.can_data); break;
@@ -278,13 +272,19 @@ private:
                 case 0x184:
                     std::get<device::JimiDynamic>(joint_[3]).store_status(data.can_data);
                     break;
-                case 0x145: std::get<device::LKMotor>(joint_[4]).store_status(data.can_data); break;
-                case 0x146: std::get<device::LKMotor>(joint_[5]).store_status(data.can_data); break;
-                case 0x147: std::get<device::LKMotor>(joint_[6]).store_status(data.can_data); break;
-                case 0x148: gripper_.store_status(data.can_data); break;
-                case 0x205: encoder_.store_status(data.can_data); break;
                 default: break;
                 }
+            } else if (can == Spec::kCans.kCan1) {
+                switch (data.can_id) {
+                case 0x145: std::get<device::LKMotor>(joint_[4]).store_status(data.can_data); break;
+                case 0x141: std::get<device::LKMotor>(joint_[5]).store_status(data.can_data); break;
+                case 0x147: std::get<device::LKMotor>(joint_[6]).store_status(data.can_data); break;
+                case 0x148: gripper_.store_status(data.can_data); break;
+                default: break;
+                }
+            } else if (can == Spec::kCans.kCan2) {
+                if (data.can_id == 0x205)
+                    encoder_.store_status(data.can_data);
             }
         }
 
