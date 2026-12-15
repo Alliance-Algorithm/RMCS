@@ -223,9 +223,18 @@ private:
             const auto& jp = joint_urdf->parent_to_joint_origin_transform.position;
             const Eigen::Vector3d joint_pos(jp.x, jp.y, jp.z);
 
+            double friction = 0.0;
+            if (joint_urdf->dynamics) {
+                friction = joint_urdf->dynamics->friction;
+            } else {
+                RCLCPP_WARN(
+                    get_logger(), "URDF joint %s has no <dynamics> tag; defaulting friction to 0.0",
+                    joint_name.c_str());
+            }
+
             joint[i].load_parameter(
                 joint_urdf->limits->upper, joint_urdf->limits->lower, joint_urdf->limits->velocity,
-                joint_urdf->limits->effort, joint_pos, joint_urdf->dynamics->friction);
+                joint_urdf->limits->effort, joint_pos, friction);
         }
         modify_link_length(model);
 
