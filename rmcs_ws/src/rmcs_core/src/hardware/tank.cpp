@@ -1,4 +1,12 @@
+// Uncomment with the CAN scanner block below when probing buses.
+// #include <algorithm>
+// #include <array>
+// #include <cstddef>
+// #include <cstdint>
+// #include <cstdio>
+// #include <map>
 #include <memory>
+// #include <mutex>
 #include <string>
 #include <utility>
 
@@ -65,13 +73,13 @@ private:
 
         explicit ArmBoard(Tank& tank, TankCommand& tank_command, const std::string& serial_filter)
             : rclcpp::Node{"arm_board"}
-            , joint_1_(tank, tank_command, "/arm/joint_1/motor")
-            , joint_2_(tank, tank_command, "/arm/joint_2/motor")
-            , joint_3_(tank, tank_command, "/arm/joint_3/motor")
-            , joint_4_(tank, tank_command, "/arm/joint_4/motor")
-            , joint_5_(tank, tank_command, "/arm/joint_5/motor")
-            , joint_6_(tank, tank_command, "/arm/joint_6/motor")
-            , joint_7_(tank, tank_command, "/arm/joint_7/motor")
+            , joint1_(tank, tank_command, "/arm/joint_1/motor")
+            , joint2_(tank, tank_command, "/arm/joint_2/motor")
+            , joint3_(tank, tank_command, "/arm/joint_3/motor")
+            , joint4_(tank, tank_command, "/arm/joint_4/motor")
+            , joint5_(tank, tank_command, "/arm/joint_5/motor")
+            , joint6_(tank, tank_command, "/arm/joint_6/motor")
+            , joint7_(tank, tank_command, "/arm/joint_7/motor")
             , gripper_(tank, tank_command, "/arm/gripper/motor")
             , encoder_(tank, "/arm/joint_2/encoder") {
             using device::EncoderConfig;
@@ -85,26 +93,26 @@ private:
                 return static_cast<int>(tank.get_parameter(name).as_int());
             };
 
-            joint_1_.configure(
+            joint1_.configure(
                 LKMotorConfig{LKMotorType::MG5010E_i36V3}
                     .set_encoder_zero_point(zero_point("joint1_zero_point"))
                     .reverse());
-            joint_2_.configure(LKMotorConfig{LKMotorType::MF7015V210T}.set_gear_ratio(45.0));
-            joint_3_.configure(
+            joint2_.configure(LKMotorConfig{LKMotorType::MF7015V210T}.set_gear_ratio(45.0));
+            joint3_.configure(
                 JimiDynamicConfig{JimiDynamicType::G6618}
                     .set_encoder_zero_point(zero_point("joint3_zero_point"))
                     .set_node_id(3));
-            joint_4_.configure(
+            joint4_.configure(
                 JimiDynamicConfig{JimiDynamicType::G6618}
                     .set_encoder_zero_point(zero_point("joint4_zero_point"))
                     .set_node_id(4));
-            joint_5_.configure(
+            joint5_.configure(
                 LKMotorConfig{LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
                     zero_point("joint5_zero_point")));
-            joint_6_.configure(
+            joint6_.configure(
                 LKMotorConfig{LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
                     zero_point("joint6_zero_point")));
-            joint_7_.configure(
+            joint7_.configure(
                 LKMotorConfig{LKMotorType::MHF6015}.set_encoder_zero_point(
                     zero_point("joint7_zero_point")));
 
@@ -125,47 +133,52 @@ private:
         ~ArmBoard() final = default;
 
         void update() {
-            joint_1_.update();
-            joint_2_.update();
-            joint_3_.update();
-            joint_4_.update();
-            joint_5_.update();
-            joint_6_.update();
-            joint_7_.update();
+            joint1_.update();
+            joint2_.update();
+            joint3_.update();
+            joint4_.update();
+            joint5_.update();
+            joint6_.update();
+            joint7_.update();
             gripper_.update();
             encoder_.update();
             dr16_.update_status();
+
+            // log_can_scan();
         }
 
         void command() {
+            // can_scan_step();
+            // return;
+
             auto tx = board_->start_transmit();
 
-            jimi_enable(joint_3_, joint_4_);
+            jimi_enable(joint3_, joint4_);
 
             static bool even = false;
             if (even) {
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = 0x141, .can_data = joint_1_.generate_torque_command().as_bytes()});
+                    {.can_id = 0x141, .can_data = joint1_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = 0x142, .can_data = joint_2_.generate_torque_command().as_bytes()});
+                    {.can_id = 0x142, .can_data = joint2_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan1,
-                    {.can_id = 0x145, .can_data = joint_5_.generate_torque_command().as_bytes()});
+                    {.can_id = 0x145, .can_data = joint5_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan1,
-                    {.can_id = 0x141, .can_data = joint_6_.generate_torque_command().as_bytes()});
+                    {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = joint_3_.get_torque_command_id(), .can_data = joint_3_.generate_torque_command().as_bytes()});
+                    {.can_id = joint3_.get_torque_command_id(), .can_data = joint3_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = joint_4_.get_torque_command_id(), .can_data = joint_4_.generate_torque_command().as_bytes()});
+                    {.can_id = joint4_.get_torque_command_id(), .can_data = joint4_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan1,
-                    {.can_id = 0x147, .can_data = joint_7_.generate_torque_command().as_bytes()});
+                    {.can_id = 0x141, .can_data = joint7_.generate_torque_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan1,
                     {.can_id = 0x148, .can_data = gripper_.generate_torque_command().as_bytes()});
@@ -175,23 +188,45 @@ private:
 
     protected:
         void can_receive_callback(const Spec::Can& can, const View::Can& data) override {
+            // std::size_t bus_idx = Spec::kCans.size();
+            // for (std::size_t i = 0; i < Spec::kCans.size(); ++i) {
+            //     if (can == Spec::kCans[i]) {
+            //         bus_idx = i;
+            //         break;
+            //     }
+            // }
+            // ScanEntry entry;
+            // entry.dlc = static_cast<uint8_t>(std::min<std::size_t>(data.can_data.size(), 8));
+            // entry.is_extended = data.is_extended_can_id;
+            // entry.is_fdcan = data.is_fdcan;
+            // for (uint8_t i = 0; i < entry.dlc; ++i)
+            //     entry.data[i] = static_cast<uint8_t>(data.can_data[i]);
+            //
+            // std::lock_guard<std::mutex> lock(scan_mutex_);
+            // auto& stored = scan_entries_[{bus_idx, data.can_id}];
+            // stored.data = entry.data;
+            // stored.dlc = entry.dlc;
+            // stored.is_extended = entry.is_extended;
+            // stored.is_fdcan = entry.is_fdcan;
+            // ++stored.count;
+
             if (data.is_fdcan || data.is_extended_can_id || data.is_remote_transmission)
                 [[unlikely]]
                 return;
 
             if (can == Spec::kCans.kCan0) {
                 switch (data.can_id) {
-                case 0x141: joint_1_.store_status(data.can_data); break;
-                case 0x142: joint_2_.store_status(data.can_data); break;
-                case 0x183: joint_3_.store_status(data.can_data); break;
-                case 0x184: joint_4_.store_status(data.can_data); break;
+                case 0x141: joint1_.store_status(data.can_data); break;
+                case 0x142: joint2_.store_status(data.can_data); break;
+                case 0x183: joint3_.store_status(data.can_data); break;
+                case 0x184: joint4_.store_status(data.can_data); break;
                 default: break;
                 }
             } else if (can == Spec::kCans.kCan1) {
                 switch (data.can_id) {
-                case 0x145: joint_5_.store_status(data.can_data); break;
-                case 0x141: joint_6_.store_status(data.can_data); break;
-                case 0x147: joint_7_.store_status(data.can_data); break;
+                case 0x145: joint5_.store_status(data.can_data); break;
+                case 0x146: joint6_.store_status(data.can_data); break;
+                case 0x141: joint7_.store_status(data.can_data); break;
                 case 0x148: gripper_.store_status(data.can_data); break;
                 default: break;
                 }
@@ -254,15 +289,95 @@ private:
 
         device::Dr16 dr16_;
 
-        device::LKMotor joint_1_;
-        device::LKMotor joint_2_;
-        device::JimiDynamic joint_3_;
-        device::JimiDynamic joint_4_;
-        device::LKMotor joint_5_;
-        device::LKMotor joint_6_;
-        device::LKMotor joint_7_;
+        device::LKMotor joint1_;
+        device::LKMotor joint2_;
+        device::JimiDynamic joint3_;
+        device::JimiDynamic joint4_;
+        device::LKMotor joint5_;
+        device::LKMotor joint6_;
+        device::LKMotor joint7_;
         device::LKMotor gripper_;
         device::Encoder encoder_;
+
+        // Uncomment to probe all CAN buses with zero-torque / disable frames.
+        // struct ScanEntry {
+        //     std::array<uint8_t, 8> data{};
+        //     uint8_t dlc = 0;
+        //     bool is_extended = false;
+        //     bool is_fdcan = false;
+        //     uint32_t count = 0;
+        // };
+        //
+        // void can_scan_step() {
+        //     static int tick = 0;
+        //     if (++tick < 5)
+        //         return;
+        //     tick = 0;
+        //
+        //     static std::size_t probe = 0;
+        //     const std::size_t bus = probe / 48;
+        //     const std::size_t sub = probe % 48;
+        //     probe = (probe + 1) % (48 * Spec::kCans.size());
+        //
+        //     auto tx = board_->start_transmit();
+        //     if (sub < 16) {
+        //         tx.can_transmit(
+        //             Spec::kCans[bus],
+        //             {.can_id = static_cast<uint32_t>(0x141 + sub),
+        //                 .can_data = device::LKMotor::lk_zero_torque_command().as_bytes()});
+        //     } else if (sub < 32) {
+        //         tx.can_transmit(
+        //             Spec::kCans[bus],
+        //             {.can_id = static_cast<uint32_t>(0x160 + (sub - 16)),
+        //                 .can_data = device::JimiDynamic::close_command().as_bytes()});
+        //     } else {
+        //         static constexpr std::array<std::byte, 8> kJimiZeroTorqueMit{
+        //             std::byte{0x7F}, std::byte{0xFF}, std::byte{0x7F}, std::byte{0xF0},
+        //             std::byte{0x00}, std::byte{0x00}, std::byte{0x07}, std::byte{0xFF}};
+        //         tx.can_transmit(
+        //             Spec::kCans[bus],
+        //             {.can_id = static_cast<uint32_t>(0x110 + (sub - 32)),
+        //                 .can_data = kJimiZeroTorqueMit});
+        //     }
+        // }
+        //
+        // void log_can_scan() {
+        //     static int tick = 0;
+        //     if (++tick < 2000)
+        //         return;
+        //     tick = 0;
+        //
+        //     std::map<std::pair<std::size_t, uint32_t>, ScanEntry> snapshot;
+        //     {
+        //         std::lock_guard<std::mutex> lock(scan_mutex_);
+        //         snapshot = scan_entries_;
+        //     }
+        //
+        //     if (snapshot.empty()) {
+        //         RCLCPP_INFO(get_logger(), "=== CAN Scan Summary ===\n(no CAN frames received yet)");
+        //         return;
+        //     }
+        //
+        //     std::string out = "=== CAN Scan Summary ===\n";
+        //     for (const auto& [key, entry] : snapshot) {
+        //         char line[128];
+        //         const char* frame_type = entry.is_fdcan ? "fd" : (entry.is_extended ? "ext" : "std");
+        //         int pos = std::snprintf(
+        //             line, sizeof(line), "  CAN%zu | ID=0x%03X (%s) | cnt=%u | data=", key.first,
+        //             key.second, frame_type, entry.count);
+        //         for (uint8_t i = 0; i < entry.dlc && pos > 0 && static_cast<std::size_t>(pos) < sizeof(line); ++i) {
+        //             pos += std::snprintf(
+        //                 line + pos, sizeof(line) - static_cast<std::size_t>(pos),
+        //                 i == 0 ? "%02X" : " %02X", entry.data[i]);
+        //         }
+        //         out += line;
+        //         out += '\n';
+        //     }
+        //     RCLCPP_INFO(get_logger(), "%s", out.c_str());
+        // }
+        //
+        // std::mutex scan_mutex_;
+        // std::map<std::pair<std::size_t, uint32_t>, ScanEntry> scan_entries_;
 
         std::unique_ptr<librmcs::board::RmcsBoardLite> board_;
     };
@@ -272,10 +387,10 @@ private:
             get_logger(),
             "\njoint_1:%d\njoint_2:%u\njoint_3:%d\njoint_4:%d\njoint_5:%d\njoint_6:%d\n"
             "joint_7:%d\ngripper:%d",
-            arm_board_.joint_1_.get_raw_angle(), arm_board_.encoder_.get_raw_angle(),
-            arm_board_.joint_3_.get_raw_angle(), arm_board_.joint_4_.get_raw_angle(),
-            arm_board_.joint_5_.get_raw_angle(), arm_board_.joint_6_.get_raw_angle(),
-            arm_board_.joint_7_.get_raw_angle(), arm_board_.gripper_.get_raw_angle());
+            arm_board_.joint1_.get_raw_angle(), arm_board_.encoder_.get_raw_angle(),
+            arm_board_.joint3_.get_raw_angle(), arm_board_.joint4_.get_raw_angle(),
+            arm_board_.joint5_.get_raw_angle(), arm_board_.joint6_.get_raw_angle(),
+            arm_board_.joint7_.get_raw_angle(), arm_board_.gripper_.get_raw_angle());
     }
 
     std::shared_ptr<TankCommand> tank_command_;
