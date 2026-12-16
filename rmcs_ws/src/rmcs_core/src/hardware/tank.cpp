@@ -113,8 +113,9 @@ private:
                 LKMotorConfig{LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
                     zero_point("joint6_zero_point")));
             joint7_.configure(
-                LKMotorConfig{LKMotorType::MHF6015}.set_encoder_zero_point(
-                    zero_point("joint7_zero_point")));
+                LKMotorConfig{LKMotorType::MHF6015}
+                    .set_encoder_zero_point(zero_point("joint7_zero_point"))
+                    .reverse());
 
             gripper_.configure(
                 LKMotorConfig{LKMotorType::MG4005_i10V2}
@@ -126,6 +127,17 @@ private:
                 EncoderConfig{EncoderType::KTH7823}
                     .set_encoder_zero_point(zero_point("joint2_zero_point"))
                     .reverse());
+
+            auto mit_gain = [&tank](const char* name) {
+                return tank.has_parameter(name) ? tank.get_parameter(name).as_double() : 0.0;
+            };
+            joint3_mit_kp_ = mit_gain("joint3_mit_kp");
+            joint3_mit_kd_ = mit_gain("joint3_mit_kd");
+            joint4_mit_kp_ = mit_gain("joint4_mit_kp");
+            joint4_mit_kd_ = mit_gain("joint4_mit_kd");
+
+            tank_command.register_input("/arm/joint_3/target_theta", joint3_target_theta_);
+            tank_command.register_input("/arm/joint_4/target_theta", joint4_target_theta_);
 
             board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
                 *this, serial_filter, librmcs::board::AdvancedOptions{});
@@ -171,12 +183,18 @@ private:
                     Spec::kCans.kCan1,
                     {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
+                auto j3_cmd = joint3_.generate_mit_command(
+                    *joint3_target_theta_, 0.0, joint3_mit_kp_, joint3_mit_kd_,
+                    joint3_.get_control_torque());
+                auto j4_cmd = joint4_.generate_mit_command(
+                    *joint4_target_theta_, 0.0, joint4_mit_kp_, joint4_mit_kd_,
+                    joint4_.get_control_torque());
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = joint3_.get_torque_command_id(), .can_data = joint3_.generate_torque_command().as_bytes()});
+                    {.can_id = joint3_.get_mit_command_id(), .can_data = j3_cmd.as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan0,
-                    {.can_id = joint4_.get_torque_command_id(), .can_data = joint4_.generate_torque_command().as_bytes()});
+                    {.can_id = joint4_.get_mit_command_id(), .can_data = j4_cmd.as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan1,
                     {.can_id = 0x141, .can_data = joint7_.generate_torque_command().as_bytes()});
@@ -294,6 +312,12 @@ private:
         device::LKMotor joint2_;
         device::JimiDynamic joint3_;
         device::JimiDynamic joint4_;
+        double joint3_mit_kp_ = 0.0;
+        double joint3_mit_kd_ = 0.0;
+        double joint4_mit_kp_ = 0.0;
+        double joint4_mit_kd_ = 0.0;
+        rmcs_executor::Component::InputInterface<double> joint3_target_theta_;
+        rmcs_executor::Component::InputInterface<double> joint4_target_theta_;
         device::LKMotor joint5_;
         device::LKMotor joint6_;
         device::LKMotor joint7_;
