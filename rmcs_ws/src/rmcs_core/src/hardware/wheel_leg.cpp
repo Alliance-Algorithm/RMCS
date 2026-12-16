@@ -52,6 +52,7 @@
 #include "hardware/device/tof.hpp"
 #include "hardware/util/feedback_freshness.hpp"
 #include "hardware/util/feedback_monitor.hpp"
+#include "hardware/util/latency_trace.hpp"
 #include "hardware/util/status_monitor.hpp"
 
 namespace rmcs_core::hardware {
@@ -200,6 +201,20 @@ private:
                 "/wheel_leg/imu/last_steady_ns", imu_feedback_ns_, std::uint64_t{0});
             wheel_leg.register_output("/wheel_leg/control_ready", control_ready_, false);
             wheel_leg.register_output("/wheel_leg/control_ready_blockers", ready_blockers_, 0);
+            wheel_leg.register_output(
+                "/wheel_leg/diag/update_steady_ns", update_steady_ns_, std::uint64_t{0});
+            command.register_output(
+                "/wheel_leg/diag/cmd_start_steady_ns", cmd_start_steady_ns_, std::uint64_t{0});
+            command.register_output(
+                "/wheel_leg/diag/cmd_end_steady_ns", cmd_end_steady_ns_, std::uint64_t{0});
+            const auto trace_dir = wheel_leg.get_parameter_or<std::string>("latency_trace_dir", "");
+            if (!trace_dir.empty()) {
+                trace_sink_ = std::make_shared<util::LatencyTraceSink>(trace_dir);
+                RCLCPP_INFO(
+                    logger_, "Wheel-leg latency trace enabled: %s",
+                    trace_sink_->output_dir().c_str());
+            }
+            wheel_leg.register_output("/wheel_leg/diag/trace_sink", trace_sink_output_, trace_sink_);
             wheel_leg.register_output("/referee/serial", referee_serial_);
             referee_serial_->read = [this](std::byte* buffer, size_t size) {
                 return referee_ring_buffer_receive_.pop_front_n(
@@ -249,6 +264,7 @@ private:
         void update_feedback(rclcpp::Node& node) { feedback_.update(node); }
 
         void update() {
+            *update_steady_ns_ = steady_ns();
             chassis_left_wheel_motor_.update_status();
             chassis_right_wheel_motor_.update_status();
             chassis_left_hip_motor_.update_status();
@@ -303,44 +319,49 @@ private:
                 return;
             }
 
-            auto builder = board_->start_transmit();
-            builder.can_transmit(
-                Spec::kCans.kCan0,
-                {.can_id = 0x200,
-                 .can_data =
-                     CanPacket8{
-                         chassis_left_wheel_motor_.generate_command(),
-                         chassis_right_wheel_motor_.generate_command(),
-                         gimbal_bullet_feeder_.generate_command(), CanPacket8::PaddingQuarter{}}
-                         .as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan0,
-                {.can_id = 0x1FE,
-                 .can_data =
-                     CanPacket8{
-                         CanPacket8::PaddingQuarter{}, CanPacket8::PaddingQuarter{},
-                         CanPacket8::PaddingQuarter{}, supercap_.generate_command()}
-                         .as_bytes()});
-
-            builder.can_transmit(
-                Spec::kCans.kCan1,
-                {.can_id = chassis_left_hip_motor_.send_id(),
-                 .can_data = chassis_left_hip_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan1,
-                {.can_id = chassis_right_hip_motor_.send_id(),
-                 .can_data = chassis_right_hip_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan2,
-                {.can_id = chassis_left_knee_motor_.send_id(),
-                 .can_data = chassis_left_knee_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan2,
-                {.can_id = chassis_right_knee_motor_.send_id(),
-                 .can_data = chassis_right_knee_motor_.generate_command().as_bytes()});
-            if (auto packet = gimbal_yaw_motor_.generate_drive_command(gimbal_requested))
+            const auto cmd_start = steady_ns();
+            {
+                auto builder = board_->start_transmit();
                 builder.can_transmit(
-                    Spec::kCans.kCan3, {.can_id = 0x141, .can_data = packet->as_bytes()});
+                    Spec::kCans.kCan0,
+                    {.can_id = 0x200,
+                     .can_data =
+                         CanPacket8{
+                             chassis_left_wheel_motor_.generate_command(),
+                             chassis_right_wheel_motor_.generate_command(),
+                             gimbal_bullet_feeder_.generate_command(), CanPacket8::PaddingQuarter{}}
+                             .as_bytes()});
+                builder.can_transmit(
+                    Spec::kCans.kCan0,
+                    {.can_id = 0x1FE,
+                     .can_data =
+                         CanPacket8{
+                             CanPacket8::PaddingQuarter{}, CanPacket8::PaddingQuarter{},
+                             CanPacket8::PaddingQuarter{}, supercap_.generate_command()}
+                             .as_bytes()});
+
+                builder.can_transmit(
+                    Spec::kCans.kCan1,
+                    {.can_id = chassis_left_hip_motor_.send_id(),
+                     .can_data = chassis_left_hip_motor_.generate_command().as_bytes()});
+                builder.can_transmit(
+                    Spec::kCans.kCan1,
+                    {.can_id = chassis_right_hip_motor_.send_id(),
+                     .can_data = chassis_right_hip_motor_.generate_command().as_bytes()});
+                builder.can_transmit(
+                    Spec::kCans.kCan2,
+                    {.can_id = chassis_left_knee_motor_.send_id(),
+                     .can_data = chassis_left_knee_motor_.generate_command().as_bytes()});
+                builder.can_transmit(
+                    Spec::kCans.kCan2,
+                    {.can_id = chassis_right_knee_motor_.send_id(),
+                     .can_data = chassis_right_knee_motor_.generate_command().as_bytes()});
+                if (auto packet = gimbal_yaw_motor_.generate_drive_command(gimbal_requested))
+                    builder.can_transmit(
+                        Spec::kCans.kCan3, {.can_id = 0x141, .can_data = packet->as_bytes()});
+            }
+            *cmd_start_steady_ns_ = cmd_start;
+            *cmd_end_steady_ns_ = steady_ns();
         }
 
     private:
@@ -499,14 +520,17 @@ private:
             if (data.is_extended_can_id || data.is_remote_transmission) [[unlikely]]
                 return;
             const auto can_id = data.can_id;
+            const auto rx_ns = steady_ns();
 
             if (can == Spec::kCans.kCan0) {
+                if (trace_sink_ && (can_id == 0x201 || can_id == 0x202))
+                    trace_sink_->push_can_host_rx(rx_ns, 0, can_id, data.can_data);
                 if (can_id >= 0x201 && can_id <= 0x203)
                     feedback_.tick(can_id - 0x201);
                 if (can_id == 0x201)
-                    store_motor_status(chassis_left_wheel_motor_, data.can_data, 4);
+                    store_motor_status(chassis_left_wheel_motor_, data.can_data, 4, rx_ns);
                 else if (can_id == 0x202)
-                    store_motor_status(chassis_right_wheel_motor_, data.can_data, 5);
+                    store_motor_status(chassis_right_wheel_motor_, data.can_data, 5, rx_ns);
                 else if (can_id == 0x203)
                     gimbal_bullet_feeder_.store_status(data.can_data);
                 else if (can_id == 0x300)
@@ -515,12 +539,16 @@ private:
                     buffercap_.store_status(data.can_data);
                 monitor_.tick("Chassis::Can0", can_id);
             } else if (can == Spec::kCans.kCan1) {
+                if (trace_sink_
+                    && (can_id == chassis_left_hip_motor_.master_id()
+                        || can_id == chassis_right_hip_motor_.master_id()))
+                    trace_sink_->push_can_host_rx(rx_ns, 1, can_id, data.can_data);
                 if (can_id == chassis_left_hip_motor_.master_id()) {
                     feedback_.tick(3);
-                    store_motor_status(chassis_left_hip_motor_, data.can_data, 0);
+                    store_motor_status(chassis_left_hip_motor_, data.can_data, 0, rx_ns);
                 } else if (can_id == chassis_right_hip_motor_.master_id()) {
                     feedback_.tick(4);
-                    store_motor_status(chassis_right_hip_motor_, data.can_data, 2);
+                    store_motor_status(chassis_right_hip_motor_, data.can_data, 2, rx_ns);
                 } else if (can_id == left_tof_.recv_id()) {
                     left_tof_.store_status(data.can_data);
                 } else if (can_id == right_tof_.recv_id()) {
@@ -528,12 +556,16 @@ private:
                 }
                 monitor_.tick("Chassis::Can1", can_id);
             } else if (can == Spec::kCans.kCan2) {
+                if (trace_sink_
+                    && (can_id == chassis_left_knee_motor_.master_id()
+                        || can_id == chassis_right_knee_motor_.master_id()))
+                    trace_sink_->push_can_host_rx(rx_ns, 2, can_id, data.can_data);
                 if (can_id == chassis_left_knee_motor_.master_id()) {
                     feedback_.tick(5);
-                    store_motor_status(chassis_left_knee_motor_, data.can_data, 1);
+                    store_motor_status(chassis_left_knee_motor_, data.can_data, 1, rx_ns);
                 } else if (can_id == chassis_right_knee_motor_.master_id()) {
                     feedback_.tick(6);
-                    store_motor_status(chassis_right_knee_motor_, data.can_data, 3);
+                    store_motor_status(chassis_right_knee_motor_, data.can_data, 3, rx_ns);
                 }
                 monitor_.tick("Chassis::Can2", can_id);
             } else if (can == Spec::kCans.kCan3) {
@@ -545,14 +577,15 @@ private:
             }
         }
 
-        void store_motor_status(auto& motor, std::span<const std::byte> data, std::size_t index) {
+        void store_motor_status(
+            auto& motor, std::span<const std::byte> data, std::size_t index, std::uint64_t rx_ns) {
             if constexpr (std::is_same_v<decltype(motor.store_status(data)), bool>) {
                 if (!motor.store_status(data))
                     return;
             } else {
                 motor.store_status(data);
             }
-            motor_received_ns_[index].store(steady_ns(), std::memory_order_relaxed);
+            motor_received_ns_[index].store(rx_ns, std::memory_order_relaxed);
         }
 
         static std::uint64_t steady_ns() {
@@ -581,20 +614,64 @@ private:
         }
 
         void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
+            const auto enter_ns = steady_ns();
             reset_imu_motion_if_requested();
             const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
-            bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
+            const bool accepted =
+                bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
+            const auto done_ns = steady_ns();
+            if (trace_sink_) {
+                trace_sink_->push_imu_rx(util::ImuRxTraceRow{
+                    .is_gyro = 0,
+                    .ekf_updated = static_cast<std::uint8_t>(accepted ? 1 : 0),
+                    .raw_board_qus = data.timestamp_quarter_us,
+                    .lifted_board_qus = timestamp.time_since_epoch().count(),
+                    .host_cb_enter_ns = enter_ns,
+                    .host_ekf_done_ns = done_ns,
+                    .x = data.x,
+                    .y = data.y,
+                    .z = data.z,
+                });
+            }
             monitor_.tick("Chassis::Imu", "Acc");
         }
 
         void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
+            const auto enter_ns = steady_ns();
             reset_imu_motion_if_requested();
             monitor_.tick("Chassis::Imu", "Gyr");
             const auto timestamp = board_clock_lifter_.lift_timestamp(data.timestamp_quarter_us);
             if (!timestamp.has_value())
                 return;
-            if (bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp))
-                imu_received_ns_.store(steady_ns(), std::memory_order_relaxed);
+            const bool updated =
+                bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp)
+                    .has_value();
+            const auto done_ns = steady_ns();
+            if (updated)
+                imu_received_ns_.store(done_ns, std::memory_order_relaxed);
+            if (trace_sink_) {
+                trace_sink_->push_imu_rx(util::ImuRxTraceRow{
+                    .is_gyro = 1,
+                    .ekf_updated = static_cast<std::uint8_t>(updated ? 1 : 0),
+                    .raw_board_qus = data.timestamp_quarter_us,
+                    .lifted_board_qus = timestamp->time_since_epoch().count(),
+                    .host_cb_enter_ns = enter_ns,
+                    .host_ekf_done_ns = done_ns,
+                    .x = data.x,
+                    .y = data.y,
+                    .z = data.z,
+                });
+            }
+        }
+
+        void latency_diag_receive_callback(const View::LatencyDiag& data) override {
+            if (trace_sink_)
+                trace_sink_->push_board_diag(steady_ns(), data);
+        }
+
+        void ethercat_host_diag_callback(const View::EthercatHostDiag& data) override {
+            if (trace_sink_)
+                trace_sink_->push_ecat_host(data);
         }
 
         void reset_imu_motion_if_requested() {
@@ -617,6 +694,9 @@ private:
         std::array<std::atomic<std::uint64_t>, 6> motor_received_ns_{};
         OutputInterface<std::uint64_t> imu_feedback_ns_;
         std::atomic<std::uint64_t> imu_received_ns_{0};
+        OutputInterface<std::uint64_t> update_steady_ns_, cmd_start_steady_ns_, cmd_end_steady_ns_;
+        std::shared_ptr<util::LatencyTraceSink> trace_sink_;
+        OutputInterface<std::shared_ptr<util::LatencyTraceSink>> trace_sink_output_;
 
         device::LkMotor gimbal_yaw_motor_;
         device::DjiMotor gimbal_bullet_feeder_;

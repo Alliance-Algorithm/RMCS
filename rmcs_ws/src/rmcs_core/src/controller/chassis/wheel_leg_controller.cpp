@@ -94,6 +94,8 @@ public:
         register_output("/wheel_leg/recovery/yaw_align_active", recovery_yaw_active_, false);
         register_output("/wheel_leg/recovery/direction_reversals", recovery_reversals_, 0);
         register_output("/wheel_leg/recovery/rotation_direction", recovery_direction_, 0.);
+        register_output("/wheel_leg/diag/pd_applied_steady_ns", pd_applied_steady_ns_, std::uint64_t{0});
+        register_output("/wheel_leg/diag/pd_seq", pd_seq_, std::uint64_t{0});
     }
 
     void before_updating() override {
@@ -432,6 +434,11 @@ private:
         write_torque(wheel_leg::limit_torque(torque, *position_));
         *applied_action_ = pending_history_;
         *action_applied_ = true;
+        *pd_applied_steady_ns_ = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        ++(*pd_seq_);
         last_pd_tick_ = *update_count_;
     }
 
@@ -468,6 +475,7 @@ private:
     OutputInterface<int> recovery_phase_, recovery_fault_, recovery_blockers_;
     OutputInterface<int> recovery_reversals_;
     OutputInterface<double> recovery_direction_;
+    OutputInterface<std::uint64_t> pd_applied_steady_ns_, pd_seq_;
 
     bool fault_ = false, have_target_ = false, jump_requests_enabled_ = true;
     wheel_leg::JointVector accepted_target_{}, pending_history_{};

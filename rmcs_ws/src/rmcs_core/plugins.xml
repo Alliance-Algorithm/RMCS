@@ -28,6 +28,7 @@
   <class type="rmcs_core::controller::chassis::WheelLegStateEstimator" base_class_type="rmcs_executor::Component" />
   <class type="rmcs_core::controller::chassis::WheelLegObservation" base_class_type="rmcs_executor::Component" />
   <class type="rmcs_core::controller::chassis::WheelLegController" base_class_type="rmcs_executor::Component" />
+  <class type="rmcs_core::controller::chassis::WheelLegLatencyIdController" base_class_type="rmcs_executor::Component" />
 
   <class type="rmcs_core::controller::gimbal::SimpleGimbalController" base_class_type="rmcs_executor::Component" />
   <class type="rmcs_core::controller::gimbal::HeroGimbalController" base_class_type="rmcs_executor::Component" />
@@ -57,6 +58,7 @@
   <class type="rmcs_core::broadcaster::ValueBroadcaster" base_class_type="rmcs_executor::Component" />
 
   <class type="rmcs_core::debug::ValueCollector" base_class_type="rmcs_executor::Component" />
+  <class type="rmcs_core::debug::WheelLegLatencyRecorder" base_class_type="rmcs_executor::Component" />
 
   <class type="rmcs_core::referee::Status" base_class_type="rmcs_executor::Component" />
   <class type="rmcs_core::referee::Command" base_class_type="rmcs_executor::Component" />
