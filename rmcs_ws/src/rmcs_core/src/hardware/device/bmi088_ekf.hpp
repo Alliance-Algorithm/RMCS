@@ -3,17 +3,21 @@
 #include <eigen3/Eigen/Geometry>
 
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include <rmcs_msgs/board_clock.hpp>
 #include <rmcs_msgs/imu_snapshot.hpp>
 
 #include "filter/imu_ekf.hpp"
+#include "hardware/device/imu_lever_arm.hpp"
 
 namespace rmcs_core::hardware::device {
 
@@ -21,8 +25,13 @@ class Bmi088Ekf {
 public:
     struct Config {
         Eigen::Matrix3d body_to_sensor = Eigen::Matrix3d::Identity();
-        Eigen::Vector3d sensor_position_body = Eigen::Vector3d::Zero();
+        // Body origin -> accelerometer, in body axes, metres.
+        Eigen::Vector3d sensor_position_body_m = Eigen::Vector3d::Zero();
+        double angular_acceleration_filter_tau_s = 0.01;
+        double gyro_filter_tau_s = 0.0;
+        double stationary_bias_window_s = 0.0;
         Eigen::Vector3d gyro_bias_rad_per_sec = Eigen::Vector3d::Zero();
+        filter::ImuEkf::Config ekf_config{};
     };
 
     using TimePoint = rmcs_msgs::BoardClock::time_point;
@@ -37,38 +46,88 @@ public:
         bool time_gap_rejected = false;
     };
 
+    struct AccelerationSnapshot {
+        Eigen::Vector3d specific_force_body_mps2;
+        TimePoint timestamp;
+    };
+
     explicit Bmi088Ekf(Config config)
-        : config_(std::move(config)) {}
+        : config_(std::move(config))
+        , lever_arm_(config_.sensor_position_body_m, config_.angular_acceleration_filter_tau_s)
+        , ekf_(config_.ekf_config)
+        , gyro_bias_(config_.gyro_bias_rad_per_sec) {
+        if (!config_.body_to_sensor.allFinite()
+            || std::abs(config_.body_to_sensor.determinant() - 1.0) > 1e-3
+            || (config_.body_to_sensor.transpose() * config_.body_to_sensor
+                - Eigen::Matrix3d::Identity())
+                       .norm()
+                   > 1e-3)
+            throw std::invalid_argument("IMU installation must be a proper rotation matrix");
+    }
 
     Bmi088Ekf()
         : Bmi088Ekf(Config{}) {}
 
-    void push_accelerometer_sample(
+    void push_temperature_sample(std::uint16_t raw, std::uint32_t tick) {
+        // BMI088 temperature is a signed 11-bit value left-aligned in the register pair.
+        const int counts = (raw >> 5) - ((raw & 0x8000) ? 2048 : 0);
+        const double celsius = 23. + counts * .125;
+        if (std::abs(celsius - 50.) > .5) {
+            stable_since_.reset();
+            temperature_stable_ = false;
+            reset_bias_window();
+            return;
+        }
+        if (!stable_since_ || tick - temperature_tick_ > kTemperatureTimeoutTicks) {
+            stable_since_ = tick;
+            temperature_stable_ = false;
+            reset_bias_window();
+        }
+        if (tick - *stable_since_ >= 10 * 4'000'000U)
+            temperature_stable_ = true;
+        temperature_tick_ = tick;
+    }
+
+    bool push_accelerometer_sample(
         std::int16_t x, std::int16_t y, std::int16_t z, TimePoint sample_time) {
         const Eigen::Vector3d accel_g =
             config_.body_to_sensor.transpose() * convert_accelerometer(x, y, z);
 
+        if ((initialized_ && sample_time < ekf_state_time_)
+            || (pending_accel_sample_ && sample_time < pending_accel_sample_->sample_time)
+            || (lever_arm_.enabled() && initialized_ && sample_time == ekf_state_time_))
+            return false;
+        if (config_.stationary_bias_window_s > 0.)
+            bias_accel_ = AccelSample{accel_g, sample_time};
+
+        if (lever_arm_.enabled()) {
+            // Wait for bracketing gyro samples before publishing or correcting the EKF.
+            pending_accel_sample_ = {accel_g, sample_time};
+            return true;
+        }
+
         if (!initialized_) {
             if (ekf_.reset_from_accel(accel_g)) {
                 ekf_state_time_ = sample_time;
+                const auto guard = std::scoped_lock{mutex_};
                 latest_snapshot_ = {
                     ekf_.quaternion(),
                     Eigen::Vector3d::Zero(),
                     ekf_state_time_,
                 };
-                const auto guard = std::scoped_lock{mutex_};
+                latest_acceleration_ = AccelerationSnapshot{accel_g * 9.80665, sample_time};
                 initialized_ = true;
+                return true;
             }
-            return;
+            return false;
         }
 
-        if (sample_time < ekf_state_time_)
-            return;
-
-        if (pending_accel_sample_ && sample_time < pending_accel_sample_->sample_time)
-            return;
-
+        {
+            const auto guard = std::scoped_lock{mutex_};
+            latest_acceleration_ = AccelerationSnapshot{accel_g * 9.80665, sample_time};
+        }
         pending_accel_sample_ = {accel_g, sample_time};
+        return true;
     }
 
     std::optional<Snapshot> try_update_with_gyroscope_sample(
@@ -76,26 +135,56 @@ public:
         Diagnostics* diagnostics = nullptr) {
         if (diagnostics)
             *diagnostics = {};
-        const Eigen::Vector3d gyro_rad_per_sec =
-            config_.body_to_sensor.transpose()
-            * (convert_gyroscope(x, y, z) - config_.gyro_bias_rad_per_sec);
-
-        if (!initialized_)
+        if (initialized_ && sample_time < ekf_state_time_)
             return std::nullopt;
+        const Eigen::Vector3d raw_sensor_gyro = convert_gyroscope(x, y, z);
+        // Clipping occurs on the physical sensor axes, before bias removal and mounting rotation.
+        const bool gyro_saturated = is_gyro_saturated(raw_sensor_gyro);
+        if (diagnostics)
+            diagnostics->gyro_saturated = gyro_saturated;
+        update_stationary_bias(raw_sensor_gyro, sample_time);
+        const Eigen::Vector3d sensor_gyro = raw_sensor_gyro - gyro_bias_;
+        const Eigen::Vector3d gyro_rad_per_sec = config_.body_to_sensor.transpose() * sensor_gyro;
+        const Eigen::Vector3d filtered_gyro_body = filter_gyro_body(gyro_rad_per_sec, sample_time);
+
+        if (lever_arm_.enabled()) {
+            if (gyro_saturated)
+                lever_arm_.reset();
+            else if (!lever_arm_.observe(filtered_gyro_body, sample_time))
+                return std::nullopt;
+        }
+
+        if (!initialized_) {
+            if (!lever_arm_.enabled() || !pending_accel_sample_)
+                return std::nullopt;
+            const auto& sample = *pending_accel_sample_;
+            const auto corrected = lever_arm_.correct(sample.accel_g * 9.80665, sample.sample_time);
+            if (!corrected || !ekf_.reset_from_accel(*corrected / 9.80665))
+                return std::nullopt;
+            ekf_state_time_ = sample.sample_time;
+            const auto guard = std::scoped_lock{mutex_};
+            latest_acceleration_ = AccelerationSnapshot{*corrected, sample.sample_time};
+            latest_snapshot_ = {ekf_.quaternion(), filtered_gyro_body, ekf_state_time_};
+            initialized_ = true;
+            pending_accel_sample_.reset();
+        }
 
         if (sample_time < ekf_state_time_)
             return std::nullopt;
 
-        const GyroSample gyro_sample{gyro_rad_per_sec, sample_time};
-        std::optional<GyroSample> previous_gyro;
-        if (is_gyro_saturated(gyro_rad_per_sec)) {
+        // Check for a receive gap before the accelerometer update can advance the state timestamp.
+        if (std::chrono::duration<double>{sample_time - ekf_state_time_}.count()
+            > ImuLeverArm::kMaximumSampleInterval) {
             if (diagnostics)
-                diagnostics->gyro_saturated = true;
-            previous_gyro_sample_.reset();
-            ekf_.inflate_attitude_uncertainty_to_initial();
-        } else if (!config_.sensor_position_body.isZero(0.0)) {
-            previous_gyro = std::exchange(previous_gyro_sample_, gyro_sample);
+                diagnostics->time_gap_rejected = true;
+            ekf_state_time_ = sample_time;
+            if (pending_accel_sample_ && pending_accel_sample_->sample_time <= sample_time)
+                pending_accel_sample_ = std::nullopt;
+            return std::nullopt;
         }
+
+        if (gyro_saturated)
+            ekf_.inflate_attitude_uncertainty_to_initial();
 
         while (pending_accel_sample_) {
             const auto& accel_sample_time = pending_accel_sample_->sample_time;
@@ -108,8 +197,17 @@ public:
                 break;
             ekf_state_time_ = accel_sample_time;
 
-            const auto accel_g =
-                acceleration_at_body_origin(*pending_accel_sample_, previous_gyro, gyro_sample);
+            Eigen::Vector3d accel_g = pending_accel_sample_->accel_g;
+            if (lever_arm_.enabled()) {
+                const auto corrected = lever_arm_.correct(accel_g * 9.80665, accel_sample_time);
+                if (!corrected) {
+                    pending_accel_sample_.reset();
+                    break;
+                }
+                accel_g = *corrected / 9.80665;
+                const auto guard = std::scoped_lock{mutex_};
+                latest_acceleration_ = AccelerationSnapshot{*corrected, accel_sample_time};
+            }
             const auto correction = ekf_.prepare_correction(accel_g);
             if (diagnostics) {
                 diagnostics->correction_attempted = true;
@@ -128,18 +226,6 @@ public:
             break;
         }
 
-        // Guard against stale IMU frames that librmcs may deliver right after reconnect before the
-        // device-side buffer is drained. Integrating a frame with a large timestamp jump can inject
-        // a huge bogus gyro delta, so drop it instead of advancing the filter.
-        // TODO: Remove this once librmcs guarantees buffered historical IMU frames are flushed on
-        // connection.
-        if (sample_time - ekf_state_time_ > kMaxGyroGap) {
-            if (diagnostics)
-                diagnostics->time_gap_rejected = true;
-            ekf_state_time_ = sample_time;
-            return std::nullopt;
-        }
-
         if (!ekf_.predict(
                 gyro_rad_per_sec,
                 std::chrono::duration<double>{sample_time - ekf_state_time_}.count()))
@@ -148,7 +234,7 @@ public:
 
         auto snapshot = Snapshot{
             ekf_.quaternion(),
-            gyro_rad_per_sec,
+            filtered_gyro_body,
             ekf_state_time_,
         };
         {
@@ -156,6 +242,18 @@ public:
             latest_snapshot_ = snapshot;
         }
         return snapshot;
+    }
+
+    // Called on the receive thread after a control reset. Preserve physical attitude and mount.
+    void reset_motion_history() {
+        reset_bias_window();
+        bias_accel_.reset();
+        bias_last_time_ = {};
+        gyro_filter_last_time_.reset();
+        lever_arm_.reset();
+        pending_accel_sample_.reset();
+        const auto guard = std::scoped_lock{mutex_};
+        latest_acceleration_.reset();
     }
 
     [[nodiscard]] bool initialized() const noexcept {
@@ -170,41 +268,12 @@ public:
         return latest_snapshot_;
     }
 
-private:
-    struct AccelSample {
-        Eigen::Vector3d accel_g;
-        TimePoint sample_time;
-    };
-
-    struct GyroSample {
-        Eigen::Vector3d angular_velocity;
-        TimePoint sample_time;
-    };
-
-    static constexpr auto kMaxGyroGap = std::chrono::milliseconds{1};
-
-    [[nodiscard]] Eigen::Vector3d acceleration_at_body_origin(
-        const AccelSample& accel, const std::optional<GyroSample>& previous,
-        const GyroSample& current) const {
-        if (!previous || accel.sample_time < previous->sample_time
-            || accel.sample_time > current.sample_time
-            || current.sample_time <= previous->sample_time)
-            return accel.accel_g;
-
-        const auto interval = current.sample_time - previous->sample_time;
-        if (interval > kMaxGyroGap)
-            return accel.accel_g;
-
-        const Eigen::Vector3d alpha = (current.angular_velocity - previous->angular_velocity)
-                                    / std::chrono::duration<double>{interval}.count();
-        const double elapsed =
-            std::chrono::duration<double>{accel.sample_time - previous->sample_time}.count();
-        const Eigen::Vector3d omega = previous->angular_velocity + alpha * elapsed;
-        // The lever arm points from the body origin to the accelerometer.
-        const auto& r = config_.sensor_position_body;
-        return accel.accel_g - (alpha.cross(r) + omega.cross(omega.cross(r))) / 9.81;
+    [[nodiscard]] std::optional<AccelerationSnapshot> acceleration_snapshot() const noexcept {
+        const auto guard = std::scoped_lock{mutex_};
+        return latest_acceleration_;
     }
 
+private:
     [[nodiscard]] static Eigen::Vector3d
         convert_accelerometer(std::int16_t x, std::int16_t y, std::int16_t z) noexcept {
         return Eigen::Vector3d{
@@ -223,7 +292,71 @@ private:
         return gyro_rad_per_sec.cwiseAbs().maxCoeff() >= 0.98 * 2000.0 / 180.0 * std::numbers::pi;
     }
 
+    void reset_bias_window() {
+        bias_count_ = 0;
+        bias_sum_.setZero();
+        bias_energy_ = 0.;
+        bias_elapsed_s_ = 0.;
+    }
+
+    void update_stationary_bias(const Eigen::Vector3d& gyro, TimePoint time) {
+        if (config_.stationary_bias_window_s <= 0.)
+            return;
+        const auto tick = static_cast<std::uint32_t>(time.time_since_epoch().count());
+        const double dt = std::chrono::duration<double>{time - bias_last_time_}.count();
+        bias_last_time_ = time;
+        if (!temperature_stable_ || tick - temperature_tick_ > kTemperatureTimeoutTicks || dt <= 0.
+            || dt > ImuLeverArm::kMaximumSampleInterval || !bias_accel_
+            || std::abs(std::chrono::duration<double>{time - bias_accel_->sample_time}.count())
+                   > .002
+            || std::abs(bias_accel_->accel_g.norm() - 1.) > .04
+            || (gyro - gyro_bias_).norm() > .08) {
+            reset_bias_window();
+            return;
+        }
+        if (!bias_count_)
+            bias_reference_g_ = bias_accel_->accel_g;
+        if ((bias_accel_->accel_g - bias_reference_g_).norm() > .04) {
+            reset_bias_window();
+            return;
+        }
+        bias_sum_ += gyro;
+        bias_energy_ += (gyro - gyro_bias_).squaredNorm();
+        ++bias_count_;
+        bias_elapsed_s_ += dt;
+        if (bias_elapsed_s_ < config_.stationary_bias_window_s)
+            return;
+        const Eigen::Vector3d mean = bias_sum_ / static_cast<double>(bias_count_);
+        if (bias_energy_ < bias_count_ * .025 * .025
+            && (mean - config_.gyro_bias_rad_per_sec).norm() < .0015)
+            gyro_bias_ += .5 * (mean - gyro_bias_);
+        reset_bias_window();
+    }
+
+    Eigen::Vector3d
+        filter_gyro_body(const Eigen::Vector3d& gyro_rad_per_sec, TimePoint sample_time) noexcept {
+        if (config_.gyro_filter_tau_s <= 0.0)
+            return gyro_rad_per_sec;
+        if (!gyro_filter_last_time_) {
+            gyro_filter_last_time_ = sample_time;
+            gyro_stage_ = filtered_gyro_body_ = gyro_rad_per_sec;
+            return filtered_gyro_body_;
+        }
+        const double dt =
+            std::chrono::duration<double>{sample_time - *gyro_filter_last_time_}.count();
+        gyro_filter_last_time_ = sample_time;
+        if (dt <= 0.0 || dt > ImuLeverArm::kMaximumSampleInterval) {
+            gyro_stage_ = filtered_gyro_body_ = gyro_rad_per_sec;
+            return filtered_gyro_body_;
+        }
+        const double alpha = dt / (config_.gyro_filter_tau_s + dt);
+        gyro_stage_ += alpha * (gyro_rad_per_sec - gyro_stage_);
+        filtered_gyro_body_ += alpha * (gyro_stage_ - filtered_gyro_body_);
+        return filtered_gyro_body_;
+    }
+
     const Config config_;
+    ImuLeverArm lever_arm_;
 
     mutable std::mutex mutex_;
     bool initialized_ = false;
@@ -231,10 +364,30 @@ private:
     filter::ImuEkf ekf_;
     TimePoint ekf_state_time_;
 
+    Eigen::Vector3d gyro_bias_ = Eigen::Vector3d::Zero();
+    static constexpr std::uint32_t kTemperatureTimeoutTicks = 6'000'000U;
+    bool temperature_stable_ = false;
+    std::optional<std::uint32_t> stable_since_;
+    std::uint32_t temperature_tick_ = 0;
+    TimePoint bias_last_time_{};
+    Eigen::Vector3d bias_reference_g_, bias_sum_ = Eigen::Vector3d::Zero();
+    std::size_t bias_count_ = 0;
+    double bias_elapsed_s_ = 0.;
+    double bias_energy_ = 0.;
+
+    Eigen::Vector3d gyro_stage_ = Eigen::Vector3d::Zero();
+    std::optional<TimePoint> gyro_filter_last_time_;
+    Eigen::Vector3d filtered_gyro_body_ = Eigen::Vector3d::Zero();
+
+    struct AccelSample {
+        Eigen::Vector3d accel_g;
+        TimePoint sample_time;
+    };
+    std::optional<AccelSample> bias_accel_;
     std::optional<AccelSample> pending_accel_sample_;
-    std::optional<GyroSample> previous_gyro_sample_;
 
     Snapshot latest_snapshot_;
+    std::optional<AccelerationSnapshot> latest_acceleration_;
 };
 
 } // namespace rmcs_core::hardware::device

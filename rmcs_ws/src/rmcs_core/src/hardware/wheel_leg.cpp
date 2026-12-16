@@ -118,10 +118,17 @@ private:
             , bmi088_(
                   device::Bmi088Ekf::Config{
                       .body_to_sensor = chassis_body_to_sensor(),
-                      .sensor_position_body = {0.0, 0.0, -0.124},
+                      .sensor_position_body_m = {0.0, 0.0, -0.124},
+                      .angular_acceleration_filter_tau_s = 0.025,
+                      .gyro_filter_tau_s = 0.002,
+                      .stationary_bias_window_s = 5.0,
                       .gyro_bias_rad_per_sec = load_gyro_bias(wheel_leg),
-                  })
-            , sensor_to_body_(chassis_body_to_sensor().transpose()) {
+                      .ekf_config =
+                          {
+                              .process_noise = 2.0e-4 * filter::ImuEkf::Mat3::Identity(),
+                              .measurement_noise = 0.5 * filter::ImuEkf::Mat3::Identity(),
+                          },
+                  }) {
             using namespace device;
 
             wheel_leg.register_output(
@@ -269,16 +276,20 @@ private:
                 *imu_quaternion_ = snapshot->orientation;
                 *imu_angular_velocity_ = snapshot->gyro_body;
             }
-            *imu_acceleration_ = Eigen::Vector3d{
-                acceleration_[0].load(std::memory_order_relaxed),
-                acceleration_[1].load(std::memory_order_relaxed),
-                acceleration_[2].load(std::memory_order_relaxed)};
+            if (const auto acceleration = bmi088_.acceleration_snapshot())
+                *imu_acceleration_ = acceleration->specific_force_body_mps2;
+            else
+                imu_acceleration_->setZero();
             if (!reconnecting_.load(std::memory_order_acquire)) {
                 const std::unique_lock lock{board_mutex_, std::try_to_lock};
                 if (lock.owns_lock() && board_ && !board_->connected())
                     request_reconnect();
             }
             update_control_ready();
+        }
+
+        void request_imu_motion_reset() {
+            reset_imu_motion_requested_.store(true, std::memory_order_release);
         }
 
         void command_update(bool gimbal_requested) {
@@ -436,6 +447,7 @@ private:
                     // Destroy outside board_mutex_ so the 1 kHz loop never blocks on thread joins.
                     old_board.reset();
                 }
+                request_imu_motion_reset();
 
                 while (!stop_token.stop_requested()) {
                     try {
@@ -563,28 +575,31 @@ private:
             }
         }
 
+        void temperature_receive_callback(const View::ImuTemperature& data) override {
+            reset_imu_motion_if_requested();
+            bmi088_.push_temperature_sample(data.raw_register_value, data.timestamp_quarter_us);
+        }
+
         void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
-            // BMI088 +/-6 g range, transformed from sensor frame into body frame.
-            const Eigen::Vector3d raw_acceleration =
-                Eigen::Vector3d{
-                    static_cast<double>(data.x), static_cast<double>(data.y),
-                    static_cast<double>(data.z)}
-                * (6.0 * 9.81 / 32767.0);
-            const Eigen::Vector3d acceleration = sensor_to_body_ * raw_acceleration;
-            for (int i = 0; i < 3; ++i)
-                acceleration_[i].store(acceleration[i], std::memory_order_relaxed);
+            reset_imu_motion_if_requested();
             const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
             bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
             monitor_.tick("Chassis::Imu", "Acc");
         }
 
         void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
-            imu_received_ns_.store(steady_ns(), std::memory_order_relaxed);
+            reset_imu_motion_if_requested();
             monitor_.tick("Chassis::Imu", "Gyr");
             const auto timestamp = board_clock_lifter_.lift_timestamp(data.timestamp_quarter_us);
             if (!timestamp.has_value())
                 return;
-            bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp);
+            if (bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp))
+                imu_received_ns_.store(steady_ns(), std::memory_order_relaxed);
+        }
+
+        void reset_imu_motion_if_requested() {
+            if (reset_imu_motion_requested_.exchange(false, std::memory_order_acq_rel))
+                bmi088_.reset_motion_history();
         }
 
         rclcpp::Logger logger_;
@@ -611,12 +626,11 @@ private:
         device::Dr16 dr16_;
 
         device::Bmi088Ekf bmi088_;
-        const Eigen::Matrix3d sensor_to_body_;
+        std::atomic<bool> reset_imu_motion_requested_{false};
         device::BoardClockLifter board_clock_lifter_;
         OutputInterface<Eigen::Quaterniond> imu_quaternion_;
         OutputInterface<Eigen::Vector3d> imu_angular_velocity_;
         OutputInterface<Eigen::Vector3d> imu_acceleration_;
-        std::array<std::atomic<double>, 3> acceleration_{};
 
         OutputInterface<rmcs_msgs::SerialInterface> referee_serial_;
         rmcs_utility::RingBuffer<std::byte> referee_ring_buffer_receive_{256};
@@ -853,10 +867,14 @@ private:
         using rmcs_msgs::Switch;
         const auto left = *gimbal_switch_left_;
         const auto right = *gimbal_switch_right_;
+        const bool double_down = left == Switch::DOWN && right == Switch::DOWN;
+        if (double_down && !double_down_)
+            chassis_board_->request_imu_motion_reset();
+        double_down_ = double_down;
         // Gimbal-only configurations have no chassis enable source. Neither axis waits for
         // leg feedback or a finite torque command before sending its clear/run sequence.
         const bool gimbal_requested = left != Switch::UNKNOWN && right != Switch::UNKNOWN
-                                   && !(left == Switch::DOWN && right == Switch::DOWN)
+                                   && !double_down
                                    && (!gimbal_control_enable_.ready() || *gimbal_control_enable_);
         chassis_board_->command_update(gimbal_requested);
         gimbal_board_->command_update(gimbal_requested);
@@ -868,6 +886,7 @@ private:
 
     OutputInterface<rmcs_description::Tf> tf_;
     InputInterface<rmcs_msgs::Switch> gimbal_switch_left_, gimbal_switch_right_;
+    bool double_down_ = false;
     InputInterface<bool> gimbal_control_enable_;
 
     std::unique_ptr<ChassisBoard> chassis_board_;
