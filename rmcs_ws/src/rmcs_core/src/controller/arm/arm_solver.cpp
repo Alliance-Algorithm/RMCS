@@ -122,6 +122,13 @@ public:
 
         const auto list = this->get_parameter("controller_list").as_string_array();
         load_controller_list(list);
+
+        if (this->has_parameter("pid_active_joint")) {
+            pid_active_joint_ = this->get_parameter("pid_active_joint").as_int();
+            if (pid_active_joint_ < 0 || pid_active_joint_ > num_axis_)
+                throw std::invalid_argument(
+                    "Parameter 'pid_active_joint' must be in [0, num_axis]");
+        }
     }
 
     void update() override {
@@ -252,6 +259,9 @@ private:
         tau_pid.setZero();
 
         for (int64_t i = 0; i < num_axis_; ++i) {
+            if (pid_active_joint_ != 0 && (i + 1) != pid_active_joint_)
+                continue;
+
             const double current_theta = *joint_theta[i];
             const double target_theta = clamp_target_theta(i, *joint_target_theta[i]);
             const double current_vel = *joint_velocity[i];
@@ -404,6 +414,7 @@ private:
         }
     }
     const int64_t num_axis_;
+    int64_t pid_active_joint_{0};
     std::atomic<std::shared_ptr<const KdlModel>> latest_received_model_{nullptr};
     std::shared_ptr<const KdlModel> in_use_model_;
     std::unique_ptr<KDL::ChainDynParam> in_use_dyn_param_;
