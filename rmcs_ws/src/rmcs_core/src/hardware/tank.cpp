@@ -123,8 +123,9 @@ private:
                     .reverse());
 
             encoder_.configure(
-                EncoderConfig{EncoderType::KTH7823}.set_encoder_zero_point(
-                    zero_point("joint2_zero_point")));
+                EncoderConfig{EncoderType::KTH7823}
+                    .set_encoder_zero_point(zero_point("joint2_zero_point"))
+                    .reverse());
 
             board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
                 *this, serial_filter, librmcs::board::AdvancedOptions{});
