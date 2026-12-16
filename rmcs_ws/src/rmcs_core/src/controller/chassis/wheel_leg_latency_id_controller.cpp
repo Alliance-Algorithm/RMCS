@@ -125,29 +125,46 @@ public:
             fault_ = false;
         }
         if (!*control_enable_ || fault_) {
-            if (active_)
+            if (active_ || *state_ != static_cast<int>(rmcs_msgs::WheelLegRlState::kIdle))
                 reset();
-            return;
-        }
-        if (!*control_ready_ || !valid_feedback()) {
-            write_disabled();
-            if (active_)
-                trip_fault("drive or IMU readiness lost during latency ID");
             return;
         }
 
         if (!active_) {
+            if (*state_ == static_cast<int>(rmcs_msgs::WheelLegRlState::kIdle)) {
+                *state_ = static_cast<int>(rmcs_msgs::WheelLegRlState::kWaiting);
+                node::info(
+                    "WheelLegLatencyIdController arming: writing 0 Nm to enable DM motors and "
+                    "waiting for control_ready");
+            }
+            if (!*control_ready_ || !valid_feedback()) {
+                // Must write finite 0.0 Nm (not NaN) so DmMotor sends 0xFC enable frames.
+                write_zero_torque();
+                return;
+            }
             active_ = true;
+            drive_loss_ticks_ = 0;
             start_tick_ = *update_count_;
             last_pd_tick_.reset();
             capture_safe_hold_pose();
             *policy_enable_ = true; // Keep 50 Hz RL shadow inference running for realistic CPU load
             *state_ = static_cast<int>(rmcs_msgs::WheelLegRlState::kRunning);
             lfsr_ = 0x5A3Cu;
+            last_prbs_bit_index_ = std::numeric_limits<std::size_t>::max();
             node::info(
                 "WheelLegLatencyIdController armed: mode={} axis={} hold=[{:.3f},{:.3f},{:.3f},{:.3f}]",
                 static_cast<int>(mode_), target_axis_, hold_q_[0], hold_q_[1], hold_q_[2],
                 hold_q_[3]);
+        } else if (!valid_feedback()) {
+            trip_fault("wheel-leg state feedback invalid during latency ID");
+            return;
+        } else if (!*control_ready_) {
+            write_zero_torque();
+            if (++drive_loss_ticks_ >= kDriveLossTicks)
+                trip_fault("drive or IMU readiness lost during latency ID");
+            return;
+        } else {
+            drive_loss_ticks_ = 0;
         }
 
         if (!check_safety_limits())
@@ -199,6 +216,7 @@ private:
 
     void reset() {
         active_ = false;
+        drive_loss_ticks_ = 0;
         last_pd_tick_.reset();
         *policy_enable_ = false;
         *state_ = static_cast<int>(rmcs_msgs::WheelLegRlState::kIdle);
@@ -213,6 +231,11 @@ private:
             *out = std::numeric_limits<double>::quiet_NaN();
     }
 
+    void write_zero_torque() {
+        for (auto& out : torque_)
+            *out = 0.0;
+    }
+
     void trip_fault(const std::string& reason) {
         node::error("WheelLegLatencyIdController FAULT TRIPPED: {}", reason);
         reset();
@@ -222,7 +245,8 @@ private:
     bool valid_feedback() const {
         return std::ranges::all_of(*position_, [](double v) { return std::isfinite(v); })
             && std::ranges::all_of(*velocity_, [](double v) { return std::isfinite(v); })
-            && gravity_->allFinite() && gyro_->allFinite();
+            && gravity_->allFinite() && std::abs(gravity_->squaredNorm() - 1.) <= 1e-3
+            && gyro_->allFinite();
     }
 
     void capture_safe_hold_pose() {
@@ -469,8 +493,10 @@ private:
     OutputInterface<int> excite_phase_, excite_axis_;
     OutputInterface<double> excite_cmd_nm_;
 
+    static constexpr std::size_t kDriveLossTicks = 100;
+
     bool active_ = false, fault_ = false;
-    std::size_t last_reset_count_ = 0, start_tick_ = 0;
+    std::size_t last_reset_count_ = 0, start_tick_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_;
     std::array<double, 4> hold_q_{};
     std::uint16_t lfsr_ = 0x5A3Cu;

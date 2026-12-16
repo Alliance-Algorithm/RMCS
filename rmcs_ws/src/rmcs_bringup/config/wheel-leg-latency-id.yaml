@@ -39,7 +39,7 @@ wheel_leg:
     pitch_motor_zero_point: 12637
     # Sensor-frame BMI088 zero-rate bias measured at 50 C steady state [rad/s].
     chassis_imu_gyro_bias_rad_per_sec: [-0.00003, -0.00141, 0.00016]
-    latency_trace_dir: /tmp/wheel_leg_latency_id_<timestamp>
+    latency_trace_dir: /tmp/latency_id_can3<timestamp>
 
 wheel_leg_chassis_controller:
   ros__parameters:
