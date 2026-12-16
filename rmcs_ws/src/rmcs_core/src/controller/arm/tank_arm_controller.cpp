@@ -863,9 +863,9 @@ private:
     }
     void execute_dt7_position() {
         if (fabs(joystick_left_->x()) > 0.01) {
-            *target_theta[2] += 0.001 * joystick_left_->x();
-            *target_theta[2] =
-                std::clamp(*target_theta[2], *joint_lower_limit_[2], *joint_upper_limit_[2]);
+            *target_theta[3] += 0.001 * joystick_left_->x();
+            *target_theta[3] =
+                std::clamp(*target_theta[3], *joint_lower_limit_[3], *joint_upper_limit_[3]);
         }
         if (fabs(joystick_right_->x()) > 0.01) {
             *target_theta[1] += 0.001 * joystick_right_->x();
@@ -876,6 +876,11 @@ private:
             *target_theta[0] += 0.001 * joystick_left_->y();
             *target_theta[0] =
                 std::clamp(*target_theta[0], *joint_lower_limit_[0], *joint_upper_limit_[0]);
+        }
+        if (fabs(joystick_right_->y()) > 0.01) {
+            *target_theta[2] += 0.001 * joystick_right_->y();
+            *target_theta[2] =
+                std::clamp(*target_theta[2], *joint_lower_limit_[2], *joint_upper_limit_[2]);
         }
     }
     static double normalize_angle(double angle) {
