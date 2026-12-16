@@ -2,8 +2,10 @@
 #include "controller/pid/pid_calculator.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -16,6 +18,7 @@
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/mouse.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <std_msgs/msg/float64.hpp>
 
 namespace rmcs_core::controller::gimbal {
 using namespace rmcs_description::tunnel_sentry;
@@ -128,10 +131,27 @@ public:
         get_parameter_or("roll_accel_ff_cutoff_hz", top_yaw_accel_ff_.cutoff_hz, 30.0);
         get_parameter_or("roll_accel_ff_max", top_yaw_accel_ff_.max_acceleration, 300.0);
         get_parameter_or("roll_accel_ff_jump_threshold", top_yaw_accel_ff_.jump_threshold, 50.0);
+        get_parameter_or("pitch_gravity_ff_gain", pitch_gravity_ff_gain_, 0.0);
+        get_parameter_or("pitch_gravity_ff_phase", pitch_gravity_ff_phase_, 0.0);
         fold_ready_time_ = std::max(get_parameter_or("fold_ready_time", 0.2), 1e-3);
         fold_velocity_tolerance_ =
             std::max(get_parameter_or("fold_velocity_tolerance", 0.05), 1e-6);
         fold_angle_tolerance_ = std::max(get_parameter_or("fold_angle_tolerance", 0.05), 1e-6);
+
+        pitch_test_target_sub_ = create_subscription<std_msgs::msg::Float64>(
+            "/gimbal/pitch/gravity_test_target", rclcpp::QoS{5},
+            [this](const std_msgs::msg::Float64::SharedPtr msg) {
+                const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+                pitch_test_target_.store(msg->data, std::memory_order_relaxed);
+                pitch_test_target_ns_.store(now_ns, std::memory_order_release);
+            });
+        bottom_yaw_test_target_sub_ = create_subscription<std_msgs::msg::Float64>(
+            "/gimbal/bottom_yaw/step_test_target", rclcpp::QoS{5},
+            [this](const std_msgs::msg::Float64::SharedPtr msg) {
+                const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+                bottom_yaw_test_target_.store(msg->data, std::memory_order_relaxed);
+                bottom_yaw_test_target_ns_.store(now_ns, std::memory_order_release);
+            });
     }
 
     auto before_updating() -> void override {
@@ -156,6 +176,7 @@ public:
     auto update() -> void override {
         const auto actual_yaw = current_barrel_yaw_pitch().first;
         *output_.yaw_angle = *input_.bottom_yaw_angle;
+        *output_.bottom_yaw_world_angle = current_bottom_world_yaw();
         *output_.yaw_velocity = compute_actual_yaw_velocity(actual_yaw);
 
         if (!input_.enable_control()) {
@@ -227,6 +248,16 @@ private:
     TopYawAccelerationEstimator top_yaw_accel_ff_;
     double roll_reaction_ff_gain_ = 0.0;
     double roll_accel_ff_gain_ = 0.0;
+    double pitch_gravity_ff_gain_ = 0.0;
+    double pitch_gravity_ff_phase_ = 0.0;
+
+    static constexpr auto kPitchTestTargetTimeout = std::chrono::seconds{1};
+    std::atomic<double> pitch_test_target_{kNaN};
+    std::atomic<int64_t> pitch_test_target_ns_{0};
+    rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr pitch_test_target_sub_;
+    std::atomic<double> bottom_yaw_test_target_{kNaN};
+    std::atomic<int64_t> bottom_yaw_test_target_ns_{0};
+    rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr bottom_yaw_test_target_sub_;
 
     struct Input {
         explicit Input(rmcs_executor::Component& component) {
@@ -334,6 +365,8 @@ private:
             component.register_output(
                 "/gimbal/yaw/control_angle_error", yaw_control_angle_error, kNaN);
             component.register_output("/gimbal/yaw/angle", yaw_angle, 0.0);
+            component.register_output(
+                "/gimbal/bottom_yaw/world_angle", bottom_yaw_world_angle, 0.0);
             component.register_output("/gimbal/yaw/velocity", yaw_velocity, 0.0);
             component.register_output("/gimbal/fold/state", fold_state, 0);
             component.register_output("/gimbal/fold/active", fold_active, false);
@@ -348,6 +381,7 @@ private:
 
         OutputInterface<double> yaw_control_angle_error;
         OutputInterface<double> yaw_angle;
+        OutputInterface<double> bottom_yaw_world_angle;
         OutputInterface<double> yaw_velocity;
 
         OutputInterface<int> fold_state;
@@ -560,6 +594,27 @@ private:
         stored_bottom_yaw_target_ = limit_rad(stored_bottom_yaw_target_ + nav_yshift + yaw_shift);
         stored_pitch_target_ =
             std::clamp(stored_pitch_target_ + nav_pshift + pitch_shift, upper_limit_, lower_limit_);
+        if (!input_.enable_navigation()) {
+            const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+            const auto timeout_ticks =
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    kPitchTestTargetTimeout)
+                    .count();
+
+            const auto pitch_stamp_ns = pitch_test_target_ns_.load(std::memory_order_acquire);
+            const auto pitch_target = pitch_test_target_.load(std::memory_order_relaxed);
+            if (pitch_stamp_ns > 0 && std::isfinite(pitch_target)
+                && now_ns - pitch_stamp_ns <= timeout_ticks) {
+                stored_pitch_target_ = std::clamp(pitch_target, upper_limit_, lower_limit_);
+            }
+
+            const auto yaw_stamp_ns = bottom_yaw_test_target_ns_.load(std::memory_order_acquire);
+            const auto yaw_target = bottom_yaw_test_target_.load(std::memory_order_relaxed);
+            if (yaw_stamp_ns > 0 && std::isfinite(yaw_target)
+                && now_ns - yaw_stamp_ns <= timeout_ticks) {
+                stored_bottom_yaw_target_ = limit_rad(yaw_target);
+            }
+        }
         const auto [_, current_pitch] = current_barrel_yaw_pitch();
         apply_control(
             limit_rad(stored_bottom_yaw_target_ - current_bottom_world_yaw()),
@@ -675,6 +730,15 @@ private:
         *output_.foldable_gimbal_friction_flag = fold_state_ == FoldState::UnFold;
     }
 
+    auto pitch_gravity_feedforward() const -> double {
+        if (fold_state_ != FoldState::UnFold)
+            return 0.0;
+        if (pitch_gravity_ff_gain_ == 0.0 || !input_.pitch_angle.ready()
+            || !std::isfinite(*input_.pitch_angle))
+            return 0.0;
+        return pitch_gravity_ff_gain_ * std::sin(*input_.pitch_angle - pitch_gravity_ff_phase_);
+    }
+
     auto apply_control(
         double bottom_yaw_error, double top_yaw_error, double pitch_error,
         double top_yaw_feedforward = 0.0, bool compensate_chassis_velocity = true) -> void {
@@ -691,7 +755,8 @@ private:
         *output_.bottom_yaw_control_torque =
             bottom_yaw_velocity_pid_.update(bottom_velocity_ref - current_bottom_velocity);
         *output_.pitch_control_torque =
-            pitch_velocity_pid_.update(pitch_velocity_ref - *input_.pitch_velocity);
+            pitch_velocity_pid_.update(pitch_velocity_ref - *input_.pitch_velocity)
+            + pitch_gravity_feedforward();
 
         *output_.yaw_control_angle_error = bottom_yaw_error;
     }

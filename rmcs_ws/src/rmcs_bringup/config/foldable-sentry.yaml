@@ -39,7 +39,7 @@ rmcs_executor:
 rmcs_navigation:
   ros__parameters:
     command_vel_name: "/cmd_vel"
-    endpoint: "rmul"
+    endpoint: "tcd-train"
     enable_goal_topic_forward: true
 
 foldable_sentry:
@@ -82,15 +82,15 @@ auto_aim_component:
     fire_control:
       bullet_speed: 21.0
       shoot_delay: 0.05
-      offset_yaw: -0.0
-      offset_pitch: -1.7
+      offset_yaw: -0.4
+      offset_pitch: -1.0
       attack_window: 120.0
       degraded_angle_speed: 12.0
       window_redundancy: 0.8
       window_hysteresis: 0.2
       attack_preaim: false
       yaw_tolerance: 0.18
-      pitch_tolerance: 0.12
+      pitch_tolerance: 0.06
       rune_idle_duration: 0.4
       rune_shoot_duration: 0.2
       require_stable_command: false
@@ -116,6 +116,7 @@ value_broadcaster:
   ros__parameters:
     forward_list:
       - /gimbal/bottom_yaw/angle
+      - /gimbal/pitch/angle
       
 
 
@@ -146,19 +147,22 @@ gimbal_controller:
     top_yaw_velocity_ki: 0.0
     top_yaw_velocity_kd: 0.0
 
-    bottom_yaw_angle_kp: 8.0
+    bottom_yaw_angle_kp: 16.0
     bottom_yaw_angle_ki: 0.003
     bottom_yaw_angle_kd: 0.0
-    bottom_yaw_velocity_kp: 2.5
+    bottom_yaw_velocity_kp: 2.8
     bottom_yaw_velocity_ki: 0.00
     bottom_yaw_velocity_kd: 0.0
 
     pitch_angle_kp: 17.0
-    pitch_angle_ki: 0.002
+    pitch_angle_ki: 0.003
+
     pitch_angle_kd: 0.0
     pitch_velocity_kp: 2.8
     pitch_velocity_ki: 0.00
     pitch_velocity_kd: 0.0
+    pitch_gravity_ff_gain: 1.5302
+    pitch_gravity_ff_phase: 0.5822
 
     roll_angle_kp: 50.0
     roll_angle_ki: 0.0001
@@ -211,8 +215,8 @@ gimbal_controller:
 
     bottom_yaw_angle_output_min: -10.0
     bottom_yaw_angle_output_max: 10.0
-    bottom_yaw_velocity_output_min: -6.5
-    bottom_yaw_velocity_output_max: 6.5
+    bottom_yaw_velocity_output_min: -10.0
+    bottom_yaw_velocity_output_max: 10.0
 
 # top_yaw 位置正弦扫频：展开状态下由右拨杆 MIDDLE->UP 触发（保持 UP 运行），
 # 扫频期间通过 /gimbal/top_yaw/control_torque_test 覆盖云台控制器的 top_yaw 力矩，
@@ -261,7 +265,7 @@ friction_wheel_controller:
       - /gimbal/top_friction
       - /gimbal/left_friction
       - /gimbal/right_friction
-    friction_velocities: [900.0, 900.0, 900.0]
+    friction_velocities: [925.0, 900.0, 900.0]
     friction_soft_start_stop_time: 1.0
     friction_reverse_velocity: -150.0
     friction_reverse_time: 1.0
@@ -270,7 +274,7 @@ friction_wheel_controller:
 bullet_feeder_controller:
   ros__parameters:
     bullets_per_feeder_turn: 8.0
-    shot_frequency: 30.0
+    shot_frequency: 25.0
     safe_shot_frequency: 10.0
     eject_frequency: 10.0
     eject_time: 0.10
@@ -310,6 +314,6 @@ bullet_feeder_velocity_pid_controller:
     measurement: /gimbal/bullet_feeder/velocity
     setpoint: /gimbal/bullet_feeder/control_velocity
     control: /gimbal/bullet_feeder/control_torque
-    kp: 2.0
+    kp: 1.0
     ki: 0.0
     kd: 0.0
