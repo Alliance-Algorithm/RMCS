@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+RMCS_PATH = Path(os.environ.get("RMCS_PATH") or "/workspaces/RMCS")
+LOC_SRC_DIR = RMCS_PATH / "rmcs_ws/src/rmcs-navigation-deps/rmcs-localization"
+DEFAULT_CONFIG = LOC_SRC_DIR / "config/localization.yaml"
+DEFAULT_MAP_DIR = LOC_SRC_DIR / "map"
+
+
+def find_executable() -> Path:
+    candidates = [
+        RMCS_PATH / "rmcs_ws/install/lib/rmcs_localization/build_pcd_map_bundle",
+        RMCS_PATH / "rmcs_ws/install/rmcs_localization/lib/rmcs_localization/build_pcd_map_bundle",
+        Path("/rmcs_install/lib/rmcs_localization/build_pcd_map_bundle"),
+    ]
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+
+    # Fallback: query ros2 pkg prefix if environment is sourced
+    try:
+        res = subprocess.run(
+            ["ros2", "pkg", "prefix", "rmcs_localization"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            cand = Path(res.stdout.strip()) / "lib/rmcs_localization/build_pcd_map_bundle"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    sys.exit(
+        "Error: build_pcd_map_bundle executable not found.\n"
+        "Please build it first:\n"
+        "  build-rmcs --packages-select rmcs_localization"
+    )
+
+
+def load_yaml_defaults(config_path: Path) -> dict:
+    defaults = {
+        "grid_resolution": 1.0,
+        "sc_rings": 20,
+        "sc_sectors": 60,
+        "sc_max_radius": 15.0,
+        "sc_min_height": 0.2,
+        "sc_max_height": 3.0,
+        "sc_base_height": 0.04,
+    }
+    if not config_path.is_file():
+        print(
+            f"[build-map-bundle] warning: config not found ({config_path}), using built-in defaults",
+            file=sys.stderr,
+        )
+        return defaults
+
+    if yaml is None:
+        print(
+            "[build-map-bundle] warning: PyYAML not installed, using built-in defaults",
+            file=sys.stderr,
+        )
+        return defaults
+
+    with config_path.open("r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+
+    params = (data.get("rmcs_localization") or {}).get("ros__parameters") or {}
+    sc = params.get("scan_context") or {}
+    global_reloc = params.get("global_relocalization") or {}
+
+    mapping = {
+        "grid_resolution": global_reloc.get("grid_resolution"),
+        "sc_rings": sc.get("rings"),
+        "sc_sectors": sc.get("sectors"),
+        "sc_max_radius": sc.get("max_radius"),
+        "sc_min_height": sc.get("min_height"),
+        "sc_max_height": sc.get("max_height"),
+        "sc_base_height": sc.get("base_height"),
+    }
+    for key, val in mapping.items():
+        if val is not None:
+            defaults[key] = val
+    return defaults
+
+
+def build_env() -> dict:
+    env = dict(os.environ)
+    extra_lib_dirs = [
+        RMCS_PATH / "rmcs_ws/install/lib",
+        Path("/rmcs_install/lib"),
+    ]
+    existing = env.get("LD_LIBRARY_PATH", "")
+    parts = [str(p) for p in extra_lib_dirs if p.is_dir()]
+    if existing:
+        parts.append(existing)
+    if parts:
+        env["LD_LIBRARY_PATH"] = ":".join(parts)
+    return env
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="build-map-bundle",
+        description=(
+            "One-shot wrapper around rmcs_localization's build_pcd_map_bundle. "
+            "Reads default Scan Context / grid parameters from localization.yaml "
+            "so the generated bundle matches runtime configuration."
+        ),
+    )
+    parser.add_argument("input_pcd", help="Path to refined/aligned .pcd map file")
+    parser.add_argument(
+        "output_bundle",
+        nargs="?",
+        help=(
+            "Output prior map bundle directory "
+            f"(default: {DEFAULT_MAP_DIR}/<input_stem>-bundle)"
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG),
+        help=f"localization.yaml to read Scan Context defaults from (default: {DEFAULT_CONFIG})",
+    )
+    parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Overwrite existing non-empty output bundle directory atomically",
+    )
+    parser.add_argument("--grid-resolution", type=float, default=None, help="Descriptor grid step (m)")
+    parser.add_argument("--map-voxel", type=float, default=0.15, help="Output map.pcd voxel size; 0 keeps all points (default: 0.15)")
+    parser.add_argument("--x-min", type=float, default=None, help="Optional X min bound (m)")
+    parser.add_argument("--x-max", type=float, default=None, help="Optional X max bound (m)")
+    parser.add_argument("--y-min", type=float, default=None, help="Optional Y min bound (m)")
+    parser.add_argument("--y-max", type=float, default=None, help="Optional Y max bound (m)")
+    parser.add_argument("--sc-rings", type=int, default=None, help="Scan Context rings")
+    parser.add_argument("--sc-sectors", type=int, default=None, help="Scan Context sectors")
+    parser.add_argument("--sc-max-radius", type=float, default=None, help="Scan Context max radius (m)")
+    parser.add_argument("--sc-min-height", type=float, default=None, help="Scan Context min height (m)")
+    parser.add_argument("--sc-max-height", type=float, default=None, help="Scan Context max height (m)")
+    parser.add_argument("--sc-base-height", type=float, default=None, help="base_link height above ground (m)")
+
+    args = parser.parse_args()
+
+    input_pcd = Path(args.input_pcd).expanduser().resolve()
+    if not input_pcd.is_file():
+        sys.exit(f"Error: input PCD not found: {input_pcd}")
+
+    if args.output_bundle:
+        out_bundle = Path(args.output_bundle).expanduser().resolve()
+    else:
+        stem = input_pcd.stem
+        bundle_name = stem if stem.endswith("-bundle") else f"{stem}-bundle"
+        out_bundle = (DEFAULT_MAP_DIR / bundle_name).resolve()
+
+    if out_bundle.exists():
+        if not out_bundle.is_dir():
+            sys.exit(f"Error: output path exists and is not a directory: {out_bundle}")
+        if any(out_bundle.iterdir()) and not args.force:
+            sys.exit(
+                f"Error: output directory is not empty: {out_bundle}\n"
+                "Pass --force (-f) to overwrite."
+            )
+
+    exe = find_executable()
+    defaults = load_yaml_defaults(Path(args.config).expanduser())
+
+    def pick(override, key):
+        return defaults[key] if override is None else override
+
+    out_bundle.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(
+        tempfile.mkdtemp(prefix=f".{out_bundle.name}.tmp.", dir=str(out_bundle.parent))
+    )
+    # build_pcd_map_bundle expects an empty or non-existent directory; staging_dir is empty.
+    cmd = [
+        str(exe),
+        "--input", str(input_pcd),
+        "--out-bundle", str(staging_dir),
+        "--grid-resolution", str(pick(args.grid_resolution, "grid_resolution")),
+        "--map-voxel", str(args.map_voxel),
+        "--sc-rings", str(pick(args.sc_rings, "sc_rings")),
+        "--sc-sectors", str(pick(args.sc_sectors, "sc_sectors")),
+        "--sc-max-radius", str(pick(args.sc_max_radius, "sc_max_radius")),
+        "--sc-min-height", str(pick(args.sc_min_height, "sc_min_height")),
+        "--sc-max-height", str(pick(args.sc_max_height, "sc_max_height")),
+        "--sc-base-height", str(pick(args.sc_base_height, "sc_base_height")),
+    ]
+    for flag, val in [
+        ("--x-min", args.x_min),
+        ("--x-max", args.x_max),
+        ("--y-min", args.y_min),
+        ("--y-max", args.y_max),
+    ]:
+        if val is not None:
+            cmd.extend([flag, str(val)])
+
+    print(f"[build-map-bundle] input:  {input_pcd}")
+    print(f"[build-map-bundle] output: {out_bundle}")
+    print(f"[build-map-bundle] config: {args.config}")
+
+    try:
+        res = subprocess.run(cmd, env=build_env())
+        if res.returncode != 0:
+            return res.returncode
+
+        if out_bundle.exists():
+            shutil.rmtree(out_bundle)
+        staging_dir.rename(out_bundle)
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    print(
+        f"[build-map-bundle] done. Point rmcs_localization map_path to:\n"
+        f"  {out_bundle}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
