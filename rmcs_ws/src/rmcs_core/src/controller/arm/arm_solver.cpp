@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <iterator>
 #include <kdl/chain.hpp>
 #include <kdl/chaindynparam.hpp>
@@ -125,10 +126,17 @@ public:
 
     void update() override {
         const auto model = latest_received_model_.load(std::memory_order_acquire);
+        static int log_tick = 0;
 
         if (!*is_loaded || !model) {
             for (int64_t i = 0; i < num_axis_; ++i)
                 *joint_control_torque[i] = NAN;
+            if (++log_tick >= 500) {
+                log_tick = 0;
+                RCLCPP_INFO(
+                    get_logger(), "enable=OFF (urdf_loaded=%d, kdl_ready=%d)",
+                    static_cast<int>(*is_loaded), model ? 1 : 0);
+            }
             last_arm_enable_ = false;
             return;
         }
@@ -155,9 +163,23 @@ public:
         } else {
             calculate_zero_torque(tau_cmd_);
         }
+        const bool state_changed = (*is_arm_enable != last_arm_enable_);
         last_arm_enable_ = *is_arm_enable;
         for (int64_t i = 0; i < num_axis_; ++i) {
             *joint_control_torque[i] = tau_cmd_(i);
+        }
+        if (state_changed || ++log_tick >= 500) {
+            log_tick = 0;
+            char buf[256];
+            int pos = std::snprintf(
+                buf, sizeof(buf), "enable=%s | tau_cmd(Nm):", *is_arm_enable ? "ON" : "OFF");
+            for (int64_t i = 0; i < num_axis_ && pos > 0 && pos < static_cast<int>(sizeof(buf));
+                 ++i) {
+                pos += std::snprintf(
+                    buf + pos, sizeof(buf) - static_cast<std::size_t>(pos), " j%lld=%+.3f",
+                    static_cast<long long>(i + 1), tau_cmd_(i));
+            }
+            RCLCPP_INFO(get_logger(), "%s", buf);
         }
         //*joint_control_torque[5] = NAN;
     }
