@@ -112,8 +112,12 @@ private:
 
     double filter_angle(int64_t i, double raw_angle) {
         auto& f = angle_filters_[i];
-        if (!std::isfinite(raw_angle))
-            return f.initialized ? f.last_valid : raw_angle;
+        if (!std::isfinite(raw_angle)) {
+            f.initialized = false;
+            f.last_valid = NAN;
+            f.reject_ticks = 0;
+            return raw_angle;
+        }
 
         if (!f.initialized || theta_jump_threshold_ <= 0.0 || theta_jump_window_ms_ <= 0) {
             f.initialized = true;

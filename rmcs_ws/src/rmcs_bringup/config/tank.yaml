@@ -34,7 +34,7 @@ tank:
 
     # 切换到 MIT 模式后需在此调整 PID 参数
     joint3_mit_kp: 75.0
-    joint3_mit_kd: 10.0
+    joint3_mit_kd: 5.0
     joint4_mit_kp: 100.0
     joint4_mit_kd: 4.0
 

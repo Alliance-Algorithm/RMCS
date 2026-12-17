@@ -199,7 +199,12 @@ public:
             kMaxPosErr);
         position = current_pos + pos_err;
 
-        position = position_to_motor_angle(position);
+        constexpr double kTwoPi = 2.0 * std::numbers::pi;
+        const double zero_angle = encoder_zero_point_ * raw_angle_to_angle_coefficient_ - PMAX;
+        const double current_wire = raw_angle_ * raw_angle_to_angle_coefficient_ - PMAX;
+        const double raw_target_wire = reverse * gear_ratio_ * position + zero_angle;
+        position = raw_target_wire + kTwoPi * std::round((current_wire - raw_target_wire) / kTwoPi);
+
         velocity = reverse * gear_ratio_ * velocity;
         kp /= gear_ratio_ * gear_ratio_;
         kd /= gear_ratio_ * gear_ratio_;

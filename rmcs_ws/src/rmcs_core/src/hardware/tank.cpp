@@ -142,6 +142,7 @@ private:
             tank_command.register_input("/arm/joint_4/theta", joint4_theta_);
             tank_command.register_input("/arm/joint_3/target_theta", joint3_target_theta_);
             tank_command.register_input("/arm/joint_4/target_theta", joint4_target_theta_);
+            tank_command.register_input("/arm/pid_enabled", pid_enabled_, false);
 
             board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
                 *this, serial_filter, librmcs::board::AdvancedOptions{});
@@ -198,8 +199,11 @@ private:
                     Spec::kCans.kCan1,
                     {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
-                const bool j3_mit_active = (pid_active_joint_ == 0 || pid_active_joint_ == 3);
-                const bool j4_mit_active = (pid_active_joint_ == 0 || pid_active_joint_ == 4);
+                const bool mit_pid_enabled = !pid_enabled_.ready() || *pid_enabled_;
+                const bool j3_mit_active =
+                    mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 3);
+                const bool j4_mit_active =
+                    mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 4);
                 auto j3_cmd = joint3_.generate_mit_command(
                     *joint3_target_theta_, 0.0, j3_mit_active ? joint3_mit_kp_ : 0.0,
                     j3_mit_active ? joint3_mit_kd_ : 0.0, joint3_.get_control_torque(),
@@ -340,6 +344,7 @@ private:
         rmcs_executor::Component::InputInterface<double> joint4_theta_;
         rmcs_executor::Component::InputInterface<double> joint3_target_theta_;
         rmcs_executor::Component::InputInterface<double> joint4_target_theta_;
+        rmcs_executor::Component::InputInterface<bool> pid_enabled_;
         device::LKMotor joint5_;
         device::LKMotor joint6_;
         device::LKMotor joint7_;
