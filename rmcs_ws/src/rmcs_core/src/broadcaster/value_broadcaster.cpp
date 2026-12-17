@@ -1,8 +1,10 @@
 #include <rclcpp/node.hpp>
 #include <rclcpp/parameter_event_handler.hpp>
 #include <rmcs_executor/component.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/header.hpp>
+#include <std_msgs/msg/int32.hpp>
 
 namespace rmcs_core::broadcaster {
 
@@ -27,6 +29,13 @@ public:
                 forward_units_.emplace(
                     name,
                     std::make_unique<ForwardUnit<double, std_msgs::msg::Float64>>(this, name));
+            } else if (output.type.get() == typeid(bool)) {
+                forward_units_.emplace(
+                    name, std::make_unique<ForwardUnit<bool, std_msgs::msg::Bool>>(this, name));
+            } else if (output.type.get() == typeid(int)) {
+                // 编码器原始值（/gimbal/*/raw_angle）是 int，标定零点时要用它
+                forward_units_.emplace(
+                    name, std::make_unique<ForwardUnit<int, std_msgs::msg::Int32>>(this, name));
             }
         }
         std::vector<std::string> forward_list;

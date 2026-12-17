@@ -78,6 +78,9 @@ public:
         get_parameter_or<std::string>("thread_config", thread_config_spec, "");
         auto thread_config = rmcs_utility::ThreadConfig{thread_config_spec, "update"};
 
+        // 周期统计日志间隔（秒）；<= 0 表示关闭，不配置时默认 5 秒（保持原行为）
+        get_parameter_or<double>("stats_period_s", stats_period_s_, 5.0);
+
         enable_event_outputs();
 
         thread_ = std::thread{[this, period, thread_config = std::move(thread_config)]() {
@@ -89,6 +92,9 @@ private:
     using SteadyClock = std::chrono::steady_clock;
 
     static constexpr size_t digest_size_ = 256;
+
+    // 周期统计日志的间隔（秒）。<= 0 表示不输出，默认保持原来的 5 秒。
+    double stats_period_s_ = 5.0;
 
     struct CumulativeStats {
         rmcs_utility::TDigest<double> start_lateness_ms{digest_size_};
@@ -222,11 +228,17 @@ private:
     }
 
     void log_due_reports(SteadyClock::time_point current_time, ThreadStats& stats) {
+        // stats_period_s <= 0 时完全关闭 "Update/Skipped" 与 "Component 5s" 这两行周期日志
+        if (stats_period_s_ <= 0.0)
+            return;
+
+        const auto report_period = std::chrono::duration_cast<SteadyClock::duration>(
+            std::chrono::duration<double>(stats_period_s_));
         while (current_time >= stats.next_report_time) {
             log_cumulative_stats(stats.cumulative);
             log_window_stats(stats.window);
             reset_window_stats(stats.window);
-            stats.next_report_time += std::chrono::seconds(5);
+            stats.next_report_time += report_period;
         }
     }
 

@@ -1,36 +1,37 @@
-#include "hardware/device/JimiDynamic.hpp"
-#include "hardware/device/bmi088.hpp"
-#include "hardware/device/can_packet.hpp"
-#include "hardware/device/dji_motor.hpp"
-#include "hardware/device/dm_motor.hpp"
-#include "hardware/device/dr16.hpp"
-#include "hardware/device/encorder.hpp"
-#include "hardware/device/lk_motor.hpp"
-#include "hardware/device/remote_control.hpp"
 #include <algorithm>
-#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <librmcs/board/c_board.hpp>
-#include <librmcs/board/rmcs_board_lite.hpp>
-#include <librmcs/data/datas.hpp>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <eigen3/Eigen/Dense>
+#include <eigen3/Eigen/Geometry>
+#include <librmcs/board/rmcs_board_lite.hpp>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
 #include <rclcpp/node_options.hpp>
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
+#include <rmcs_msgs/board_clock.hpp>
 #include <rmcs_msgs/imu_snapshot.hpp>
+#include <rmcs_msgs/keyboard.hpp>
+#include <rmcs_msgs/mouse.hpp>
 #include <rmcs_msgs/serial_interface.hpp>
 #include <rmcs_msgs/switch.hpp>
-#include <rmcs_utility/tick_timer.hpp>
+#include <rmcs_utility/ring_buffer.hpp>
 #include <std_msgs/msg/int32.hpp>
-#include <string>
-#include <utility>
-#include <variant>
+
+#include "hardware/device/bmi088_ekf.hpp"
+#include "hardware/device/board_clock_lifter.hpp"
+#include "hardware/device/can_packet.hpp"
+#include "hardware/device/dji_motor.hpp"
+#include "hardware/device/dr16.hpp"
+#include "hardware/device/lk_motor.hpp"
 
 namespace rmcs_core::hardware {
 
@@ -44,39 +45,72 @@ public:
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)}
         , logger_(get_logger())
         , tank_command_(create_partner_component<TankCommand>("tank_command_", *this))
-        , arm_board_(*this, *tank_command_, get_parameter("board_serial_arm_board").as_string()) {
-        calibrate_subscription_ = create_subscription<std_msgs::msg::Int32>(
-            "/calibrate", rclcpp::QoS{0}, [this](std_msgs::msg::Int32::UniquePtr&& msg) {
-                calibrate_subscription_callback(std::move(msg));
-            });
+        , muzzle_speed_monitor_(
+              create_partner_component<MuzzleSpeedMonitor>(
+                  "tank_muzzle_speed", *this,
+                  get_parameter_or("muzzle_speed_min_change", 0.001)))
+        , shooter_(*this, *tank_command_)
+        , gimbal_(*this, *tank_command_)
+        , shooting_board_(
+              *this, shooter_, gimbal_,
+              get_parameter("board_serial_shooting_board").as_string()) {
+        register_output("/remote/switch/left", switch_left_, rmcs_msgs::Switch::UNKNOWN);
+        register_output("/remote/switch/right", switch_right_, rmcs_msgs::Switch::UNKNOWN);
+        register_output("/remote/joystick/left", joystick_left_, Eigen::Vector2d::Zero());
+        register_output("/remote/joystick/right", joystick_right_, Eigen::Vector2d::Zero());
+        register_output("/remote/keyboard", keyboard_, rmcs_msgs::Keyboard::zero());
+        register_output("/remote/mouse", mouse_, rmcs_msgs::Mouse::zero());
+        register_output(
+            "/remote/rotary_knob_switch", rotary_knob_switch_, rmcs_msgs::Switch::UNKNOWN);
+        register_output("/remote/rotary_knob", rotary_knob_, 0.0);
 
-        remote_control_ = std::make_unique<device::RemoteControl>(*this, arm_board_.dr16_);
+        gimbal_calibrate_subscription_ = create_subscription<std_msgs::msg::Int32>(
+            "/gimbal/calibrate", rclcpp::QoS{1}, [this](std_msgs::msg::Int32::UniquePtr&&) {
+                calibrate_requested_.store(true, std::memory_order_relaxed);
+            });
     }
 
     ~Tank() override = default;
+
     void update() override {
-        arm_board_.update();
-        remote_control_->update();
+        shooter_.update();
+        gimbal_.update();
+        if (calibrate_requested_.exchange(false, std::memory_order_relaxed))
+            log_calibration();
+        shooting_board_.update();
+        update_remote();
     }
-    void command() { arm_board_.command(); }
+
+    void command() { shooting_board_.command(); }
 
 private:
-    void calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
-        RCLCPP_INFO(
-            this->get_logger(),
-            "\njoint_1:%d\njoint_2:%d\njoint_3:%d\njoint_4:%d\njoint_5:%d\njoint_6:"
-            "%d\njoint_7:%d\ngripper:%d",
-            std::get<device::LKMotor>(arm_board_.joint_[0]).get_raw_angle(),
-            std::get<device::LKMotor>(arm_board_.joint_[1]).get_raw_angle(),
-            std::get<device::JimiDynamic>(arm_board_.joint_[2]).get_raw_angle(),
-            std::get<device::JimiDynamic>(arm_board_.joint_[3]).get_raw_angle(),
-            std::get<device::LKMotor>(arm_board_.joint_[4]).get_raw_angle(),
-            std::get<device::LKMotor>(arm_board_.joint_[5]).get_raw_angle(),
-            std::get<device::LKMotor>(arm_board_.joint_[6]).get_raw_angle(),
-            arm_board_.gripper_.get_raw_angle());
-    };
+    using BoardSpec = librmcs::board::RmcsBoardLite::Callback::Spec;
+    using BoardView = librmcs::board::RmcsBoardLite::Callback::View;
 
-    rclcpp::Logger logger_;
+    class ShootingBoard;
+
+    void log_calibration() {
+        RCLCPP_INFO(
+            logger_, "yaw_raw=%d (%.4f rad), pitch_raw=%d (%.4f rad)",
+            gimbal_.yaw_motor_.get_raw_angle(), gimbal_.yaw_motor_.get_angle(),
+            gimbal_.pitch_motor_.get_raw_angle(), gimbal_.pitch_motor_.get_angle());
+    }
+
+    void update_remote() {
+        const auto& dr16 = shooting_board_.dr16_;
+        const bool valid = dr16.valid();
+
+        *switch_left_ = valid ? dr16.switch_left() : rmcs_msgs::Switch::UNKNOWN;
+        *switch_right_ = valid ? dr16.switch_right() : rmcs_msgs::Switch::UNKNOWN;
+        *joystick_left_ = valid ? dr16.joystick_left() : Eigen::Vector2d::Zero();
+        *joystick_right_ = valid ? dr16.joystick_right() : Eigen::Vector2d::Zero();
+        *keyboard_ = valid ? dr16.keyboard() : rmcs_msgs::Keyboard::zero();
+        *mouse_ = valid ? dr16.mouse() : rmcs_msgs::Mouse::zero();
+        *rotary_knob_switch_ = valid ? dr16.rotary_knob_switch() : rmcs_msgs::Switch::UNKNOWN;
+        // 与 device::RemoteControl 保持一致：转发原始值，负值 = 上拨
+        *rotary_knob_ = valid ? dr16.rotary_knob() : 0.0;
+    }
+
     class TankCommand : public rmcs_executor::Component {
     public:
         explicit TankCommand(Tank& tank)
@@ -85,225 +119,470 @@ private:
 
         Tank& tank_;
     };
-    std::shared_ptr<TankCommand> tank_command_;
 
-    std::unique_ptr<device::RemoteControl> remote_control_;
-
-    class ArmBoard final
-        : public librmcs::board::RmcsBoardLite::Callback
-        , rclcpp::Node {
+    class MuzzleSpeedMonitor : public rmcs_executor::Component {
     public:
-        using JointMotor = std::variant<device::LKMotor, device::JimiDynamic>;
-
-        friend class Tank;
-        explicit ArmBoard(
-            Tank& tank, [[maybe_unused]] TankCommand& tank_command,
-            const std::string& serial_filter)
-            : rclcpp::Node{"arm_board"}
-            , joint_{JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_1/motor"},
-                     JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_2/motor"},
-                     JointMotor{std::in_place_type<device::JimiDynamic>, tank, tank_command, "/arm/joint_3/motor"},
-                     JointMotor{std::in_place_type<device::JimiDynamic>, tank, tank_command, "/arm/joint_4/motor"},
-                     JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_5/motor"},
-                     JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_6/motor"},
-                     JointMotor{std::in_place_type<device::LKMotor>, tank, tank_command, "/arm/joint_7/motor"},}
-            , gripper_(tank, tank_command, "/arm/gripper/motor"),encoder_(tank, "/arm/encoder") {
-
-            std::get<device::LKMotor>(joint_[0]).configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}
-                    .set_encoder_zero_point(
-                        static_cast<uint16_t>(tank.get_parameter("joint1_zero_point").as_int()))
-                    .reverse());
-            std::get<device::LKMotor>(joint_[1]).configure(
-                device::LKMotorConfig{device::LKMotorType::MF7015V210T}.set_gear_ratio(45.0));
-            std::get<device::JimiDynamic>(joint_[2]).configure(
-                device::JimiDynamicConfig{device::JimiDynamicType::G6618}
-                    .set_encoder_zero_point(
-                        static_cast<uint16_t>(tank.get_parameter("joint3_zero_point").as_int()))
-                    .set_node_id(3));
-            std::get<device::JimiDynamic>(joint_[3]).configure(
-                device::JimiDynamicConfig{device::JimiDynamicType::G6618}
-                    .set_encoder_zero_point(
-                        static_cast<uint16_t>(tank.get_parameter("joint4_zero_point").as_int()))
-                    .set_node_id(4));
-            std::get<device::LKMotor>(joint_[4]).configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
-                    static_cast<uint16_t>(tank.get_parameter("joint5_zero_point").as_int())));
-            std::get<device::LKMotor>(joint_[5]).configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
-                    static_cast<uint16_t>(tank.get_parameter("joint6_zero_point").as_int())));
-            std::get<device::LKMotor>(joint_[6]).configure(
-                device::LKMotorConfig{device::LKMotorType::MHF6015}.set_encoder_zero_point(
-                    static_cast<uint16_t>(tank.get_parameter("joint7_zero_point").as_int())));
-
-            gripper_.configure(
-                device::LKMotorConfig{device::LKMotorType::MG4005_i10V2}
-                    .set_encoder_zero_point(
-                        static_cast<uint16_t>(tank.get_parameter("gripper_zero_point").as_int()))
-                    .enable_multi_turn_angle()
-                    .reverse());
-
-            encoder_.configure(
-                device::EncoderConfig{device::EncoderType::KTH7823}.set_encoder_zero_point(
-                    static_cast<int>(tank.get_parameter("joint2_zero_point").as_int())));
-
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, static_cast<std::string>(serial_filter), librmcs::board::AdvancedOptions{});
+        MuzzleSpeedMonitor(Tank& tank, double min_change)
+            : tank_(tank)
+            , min_change_(min_change) {
+            register_input("/referee/shooter/initial_speed", initial_speed_);
+            register_output("/shooting/muzzle_speed", muzzle_speed_, 0.0);
         }
-        ~ArmBoard() final {}
 
-        void update() {
+        void update() override {
+            const auto speed = static_cast<double>(*initial_speed_);
+            *muzzle_speed_ = speed;
 
-            update_motor();
-            dr16_.update_status();
-        }
-        void command() {
-            auto tx = board_->start_transmit();
+            if (std::abs(speed - last_logged_) < min_change_)
+                return;
+            last_logged_ = speed;
 
-            static bool even = false;
-            static auto& joint3_motor = std::get<device::JimiDynamic>(joint_[2]);
-            static auto& joint4_motor = std::get<device::JimiDynamic>(joint_[3]);
-
-            jimi_enable(joint3_motor, joint4_motor);
-
-            if (even) {
-                tx.can_transmit(
-                    Spec::kCans.kCan0, {.can_id = 0x141,
-                                        .can_data = std::get<device::LKMotor>(joint_[0])
-                                                        .generate_torque_command()
-                                                        .as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan0, {.can_id = 0x142,
-                                        .can_data = std::get<device::LKMotor>(joint_[1])
-                                                        .generate_torque_command()
-                                                        .as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan1, {.can_id = 0x145,
-                                        .can_data = std::get<device::LKMotor>(joint_[4])
-                                                        .generate_torque_command()
-                                                        .as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan1, {.can_id = 0x146,
-                                        .can_data = std::get<device::LKMotor>(joint_[5])
-                                                        .generate_torque_command()
-                                                        .as_bytes()});
-
-            } else {
-
-                tx.can_transmit(
-                    Spec::kCans.kCan0,
-                    {.can_id = joint3_motor.get_torque_command_id(),
-                     .can_data = joint3_motor.generate_torque_command().as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan0,
-                    {.can_id = joint4_motor.get_torque_command_id(),
-                     .can_data = joint4_motor.generate_torque_command().as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan1, {.can_id = 0x147,
-                                        .can_data = std::get<device::LKMotor>(joint_[6])
-                                                        .generate_torque_command()
-                                                        .as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan1,
-                    {.can_id = 0x148, .can_data = gripper_.generate_torque_command().as_bytes()});
-            }
-            even = !even;
+            RCLCPP_INFO(tank_.logger_, "muzzle speed: %.3f m/s", speed);
         }
 
     private:
-        void update_motor() {
-            for (auto& motor_id : joint_) {
-                std::visit([](auto& motor) { motor.update(); }, motor_id);
+        Tank& tank_;
+        const double min_change_;
+
+        double last_logged_ = 0.0;
+
+        InputInterface<float> initial_speed_;
+        OutputInterface<double> muzzle_speed_;
+    };
+
+    class Shooter final {
+    public:
+        friend class Tank;
+        friend class ShootingBoard;
+
+        Shooter(Tank& tank, TankCommand& tank_command)
+            : friction_motors_(
+                  {tank, tank_command, "/shooting/friction_motor/upper"},
+                  {tank, tank_command, "/shooting/friction_motor/left"},
+                  {tank, tank_command, "/shooting/friction_motor/right"})
+            , gripper_motor_(tank, tank_command, "/shooting/gripper_motor")
+            , bullet_feeder_motor_(tank, tank_command, "/gimbal/bullet_feeder") {
+            friction_motors_[0].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    1.0));
+            friction_motors_[1].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(1.0));
+            friction_motors_[2].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    1.0));
+            gripper_motor_.configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(1.0));
+            bullet_feeder_motor_.configure(
+                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}
+                    .reverse()
+                    .enable_multi_turn_angle());
+        }
+
+        void update() {
+            for (auto& motor : friction_motors_)
+                motor.update();
+            gripper_motor_.update();
+            bullet_feeder_motor_.update();
+        }
+
+        void command(auto& tx) {
+            tx.can_transmit(
+                BoardSpec::kCans.kCan1,
+                {
+                    .can_id = 0x200,
+                    .can_data =
+                        device::CanPacket8{
+                            friction_motors_[0].generate_command(),
+                            friction_motors_[1].generate_command(),
+                            friction_motors_[2].generate_command(),
+                            gripper_motor_.generate_command(),
+                        }
+                            .as_bytes(),
+                });
+            // CAN2：拨弹盘 LK MG5010E（ID 1 → 0x141），独占一路，不和云台抢带宽
+            tx.can_transmit(
+                BoardSpec::kCans.kCan2,
+                {
+                    .can_id = 0x141,
+                    .can_data = bullet_feeder_motor_.generate_torque_command().as_bytes(),
+                });
+        }
+
+        void transmit_zero_torque(auto& tx) {
+            tx.can_transmit(
+                BoardSpec::kCans.kCan1,
+                {
+                    .can_id = 0x200,
+                    .can_data =
+                        device::CanPacket8{
+                            device::CanPacket8::PaddingQuarter{},
+                            device::CanPacket8::PaddingQuarter{},
+                            device::CanPacket8::PaddingQuarter{},
+                            device::CanPacket8::PaddingQuarter{},
+                        }
+                            .as_bytes(),
+                });
+            tx.can_transmit(
+                BoardSpec::kCans.kCan2,
+                {
+                    .can_id = 0x141,
+                    .can_data = bullet_feeder_motor_.lk_zero_torque_command().as_bytes(),
+                });
+        }
+
+        bool can_receive_callback(const BoardSpec::Can& can, const BoardView::Can& data) {
+            if (can == BoardSpec::kCans.kCan1) {
+                if (data.can_id == 0x201) {
+                    friction_motors_[0].store_status(data.can_data);
+                    return true;
+                }
+                if (data.can_id == 0x202) {
+                    friction_motors_[1].store_status(data.can_data);
+                    return true;
+                }
+                if (data.can_id == 0x203) {
+                    friction_motors_[2].store_status(data.can_data);
+                    return true;
+                }
+                if (data.can_id == 0x204) {
+                    gripper_motor_.store_status(data.can_data);
+                    return true;
+                }
+            } else if (can == BoardSpec::kCans.kCan2) {
+                if (data.can_id == 0x141) {
+                    bullet_feeder_motor_.store_status(data.can_data);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    private:
+        device::DjiMotor friction_motors_[3];
+        device::DjiMotor gripper_motor_;
+        device::LKMotor bullet_feeder_motor_;
+    };
+
+    class Gimbal final {
+    public:
+        friend class Tank;
+        friend class ShootingBoard;
+
+        Gimbal(Tank& tank, TankCommand& tank_command)
+            : logger_(tank.logger_)
+            , yaw_motor_(tank, tank_command, "/gimbal/yaw")
+            , pitch_motor_(tank, tank_command, "/gimbal/pitch")
+            , bmi088_(make_bmi088_config(tank))
+            , exposure_gpio_(resolve_exposure_gpio(tank, logger_)) {
+            yaw_motor_.configure(make_gimbal_motor_config(tank, "yaw", false));
+            pitch_motor_.configure(make_gimbal_motor_config(tank, "pitch", true));
+
+            tank.register_output("/tf", tf_);
+            // tf_description.hpp 中 ImuLink 默认带 +90° Z 偏置；清零后统一由 imu_rpy 描述安装朝向
+            tf_->set_transform<rmcs_description::PitchLink, rmcs_description::ImuLink>(
+                Eigen::AngleAxisd{0.0, Eigen::Vector3d::UnitZ()});
+
+            constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+            tank.register_output("/gimbal/yaw/velocity_imu", yaw_velocity_imu_, nan);
+            tank.register_output("/gimbal/pitch/velocity_imu", pitch_velocity_imu_, nan);
+            tank.register_output("/gimbal/auto_aim/imu_snapshot", imu_snapshot_);
+            tank.register_output("/gimbal/auto_aim/exposure_signal", exposure_signal_);
+        }
+
+        void configure_gpio(auto& tx) {
+            if (exposure_gpio_ != nullptr) {
+                tx.gpio_digital_read(
+                    *exposure_gpio_, {
+                                         .period_ms = 0,
+                                         .asap = false,
+                                         .rising_edge = false,
+                                         .falling_edge = true,
+                                         .capture_timestamp = true,
+                                         .pull = librmcs::data::GpioPull::kUp,
+                                     });
             }
         }
 
-        template <typename... JimiMotors>
-        void jimi_enable(JimiMotors&... motors) {
-            auto switch_left = dr16_.switch_left();
-            auto switch_right = dr16_.switch_right();
+        void update() {
+            yaw_motor_.update();
+            pitch_motor_.update();
 
-            static bool is_jimi_enable{false};
+            using namespace rmcs_description; // NOLINT(google-build-using-namespace)
+            tf_->set_state<GimbalCenterLink, YawLink>(yaw_motor_.get_angle());
+            tf_->set_state<YawLink, PitchLink>(pitch_motor_.get_angle());
+            update_imu();
+        }
 
-            if ((switch_left == rmcs_msgs::Switch::UNKNOWN
-                 || switch_right == rmcs_msgs::Switch::UNKNOWN)
-                || (switch_left == rmcs_msgs::Switch::DOWN
-                    && switch_right == rmcs_msgs::Switch::DOWN)) {
-                auto tx = board_->start_transmit();
+        void command(auto& tx) {
+            // CAN3：云台两轴，命令/反馈 ID = 0x140 + 电机 ID
+            //   yaw   ID 2 → 0x142
+            //   pitch ID 4 → 0x144
+            tx.can_transmit(
+                BoardSpec::kCans.kCan3,
+                {
+                    .can_id = 0x142,
+                    .can_data = yaw_motor_.generate_torque_command().as_bytes(),
+                });
+            tx.can_transmit(
+                BoardSpec::kCans.kCan3,
+                {
+                    .can_id = 0x144,
+                    .can_data = pitch_motor_.generate_torque_command().as_bytes(),
+                });
+        }
 
-                for (int i = 0; i < 20; i++)
-                    (..., tx.can_transmit(
-                              Spec::kCans.kCan0, {.can_id = motors.get_close_id(),
-                                                  .can_data = motors.close_command().as_bytes()}));
+        void transmit_zero_torque(auto& tx) {
+            // yaw / pitch 也要各发一遍，否则它们会保持崩溃前最后一帧的力矩
+            tx.can_transmit(
+                BoardSpec::kCans.kCan3,
+                {
+                    .can_id = 0x142,
+                    .can_data = yaw_motor_.lk_zero_torque_command().as_bytes(),
+                });
+            tx.can_transmit(
+                BoardSpec::kCans.kCan3,
+                {
+                    .can_id = 0x144,
+                    .can_data = pitch_motor_.lk_zero_torque_command().as_bytes(),
+                });
+        }
 
-                is_jimi_enable = false;
+        bool can_receive_callback(const BoardSpec::Can& can, const BoardView::Can& data) {
+            if (can != BoardSpec::kCans.kCan3)
+                return false;
+            if (data.can_id == 0x142) {
+                yaw_motor_.store_status(data.can_data);
+                return true;
+            }
+            if (data.can_id == 0x144) {
+                pitch_motor_.store_status(data.can_data);
+                return true;
+            }
+            return false;
+        }
+
+        void gpio_digital_read_result_callback(
+            const BoardSpec::Gpio& gpio, const BoardView::GpioDigital& data) {
+            if (exposure_gpio_ == nullptr || gpio != *exposure_gpio_ || !data.timestamp_quarter_us)
                 return;
-            }
-            if (!is_jimi_enable) {
-                auto tx = board_->start_transmit();
-                for (int i = 0; i < 20; i++)
-                    (...,
-                     tx.can_transmit(
-                         Spec::kCans.kCan0, {.can_id = motors.get_clear_error_id(),
-                                             .can_data = motors.clear_error_command().as_bytes()}));
-                for (int i = 0; i < 20; i++)
-                    (..., tx.can_transmit(
-                              Spec::kCans.kCan0, {.can_id = motors.get_enable_id(),
-                                                  .can_data = motors.enable_command().as_bytes()}));
 
-                is_jimi_enable = !is_jimi_enable;
+            if (const auto timestamp =
+                    board_clock_lifter_.lift_timestamp(*data.timestamp_quarter_us))
+                exposure_signal_.emit(*timestamp);
+        }
+
+        void accelerometer_receive_callback(const BoardView::ImuAccelerometer& data) {
+            const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
+            bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
+        }
+
+        void gyroscope_receive_callback(const BoardView::ImuGyroscope& data) {
+            const auto timestamp = board_clock_lifter_.lift_timestamp(data.timestamp_quarter_us);
+            if (!timestamp.has_value())
+                return;
+
+            if (const auto snapshot =
+                    bmi088_.try_update_with_gyroscope_sample(data.x, data.y, data.z, *timestamp)) {
+                imu_snapshot_.emit(*snapshot);
             }
+        }
+
+    private:
+        static device::LKMotorConfig make_gimbal_motor_config(
+            Tank& tank, const std::string& axis_name, bool default_reversed = false) {
+            auto config =
+                device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
+                    static_cast<int>(
+                        tank.get_parameter(axis_name + "_encoder_zero_point").as_int()));
+            if (default_reversed != tank.get_parameter_or(axis_name + "_reversed", false))
+                config.reverse();
+            return config;
+        }
+
+        static device::Bmi088Ekf::Config make_bmi088_config(Tank& tank) {
+            const auto rpy =
+                tank.get_parameter_or("imu_rpy", std::vector<double>{0.0, 0.0, 0.0});
+            if (rpy.size() != 3 || !std::all_of(rpy.begin(), rpy.end(), [](double v) {
+                    return std::isfinite(v);
+                })) {
+                throw std::invalid_argument{
+                    "Parameter 'imu_rpy' must contain 3 finite numbers [roll, pitch, yaw]"};
+            }
+            const Eigen::Matrix3d pitch_from_sensor =
+                (Eigen::AngleAxisd{rpy[2], Eigen::Vector3d::UnitZ()}
+                 * Eigen::AngleAxisd{rpy[1], Eigen::Vector3d::UnitY()}
+                 * Eigen::AngleAxisd{rpy[0], Eigen::Vector3d::UnitX()})
+                    .toRotationMatrix();
+            return {.body_to_sensor = pitch_from_sensor.transpose()};
+        }
+
+        static const BoardSpec::Gpio*
+            resolve_exposure_gpio(Tank& tank, const rclcpp::Logger& logger) {
+            const auto name =
+                tank.get_parameter_or<std::string>("exposure_sync_gpio", "uart1_tx");
+            if (name.empty() || name == "none")
+                return nullptr;
+            if (name == "uart1_tx")
+                return &BoardSpec::kGpios.kUart1Tx;
+            if (name == "uart1_rx")
+                return &BoardSpec::kGpios.kUart1Rx;
+            if (name == "uart0_tx" || name == "uart0_rx") {
+                RCLCPP_WARN(
+                    logger, "exposure_sync_gpio='%s' shares UART0 pins with referee serial!",
+                    name.c_str());
+                return name == "uart0_tx" ? &BoardSpec::kGpios.kUart0Tx
+                                          : &BoardSpec::kGpios.kUart0Rx;
+            }
+            throw std::invalid_argument{"Unknown exposure_sync_gpio: '" + name + "'"};
+        }
+
+        void update_imu() {
+            const auto snapshot = bmi088_.snapshot();
+            if (!snapshot)
+                return;
+
+            using namespace rmcs_description; // NOLINT(google-build-using-namespace)
+            tf_->set_transform<ImuLink, OdomImu>(snapshot->orientation.conjugate());
+
+            const auto gyro_yaw =
+                fast_tf::cast<YawLink>(PitchLink::DirectionVector{snapshot->gyro_body}, *tf_);
+            *yaw_velocity_imu_ = gyro_yaw->z();
+            *pitch_velocity_imu_ = snapshot->gyro_body.y();
+        }
+
+        rclcpp::Logger logger_;
+
+        device::LKMotor yaw_motor_;
+        device::LKMotor pitch_motor_;
+        device::Bmi088Ekf bmi088_;
+        device::BoardClockLifter board_clock_lifter_;
+        const BoardSpec::Gpio* const exposure_gpio_;
+
+        OutputInterface<rmcs_description::Tf> tf_;
+        OutputInterface<double> yaw_velocity_imu_;
+        OutputInterface<double> pitch_velocity_imu_;
+        EventOutputInterface<rmcs_msgs::ImuSnapshot> imu_snapshot_;
+        EventOutputInterface<rmcs_msgs::BoardClock::time_point> exposure_signal_;
+    };
+
+    class ShootingBoard final : public librmcs::board::RmcsBoardLite::Callback {
+    public:
+        friend class Tank;
+
+        ShootingBoard(
+            Tank& tank, Shooter& shooter, Gimbal& gimbal, const std::string& serial_filter)
+            : shooter_(shooter)
+            , gimbal_(gimbal) {
+            rmcs_msgs::SerialInterface referee_serial;
+            referee_serial.read = [this](std::byte* buffer, size_t size) {
+                return referee_ring_buffer_.pop_front_n(
+                    [&buffer](std::byte byte) noexcept { *buffer++ = byte; }, size);
+            };
+            referee_serial.write = [this](const std::byte* buffer, size_t size) {
+                board_->start_transmit().uart_transmit(
+                    Spec::kUarts.kUart0, {.uart_data = {buffer, size}});
+                return size;
+            };
+            tank.register_output("/referee/serial", referee_serial_, std::move(referee_serial));
+
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
+                *this, static_cast<std::string>(serial_filter), librmcs::board::AdvancedOptions{});
+            auto tx = board_->start_transmit();
+            tx.uart_config(Spec::kUarts.kUart0, {.baudrate = 115200});
+            gimbal_.configure_gpio(tx);
+        }
+
+        ~ShootingBoard() final {
+            if (!board_)
+                return;
+            try {
+                // 连发多帧零力矩：每次独立发包，避免单次总线抖动全部丢失
+                for (int i = 0; i < 10; i++) {
+                    auto tx = board_->start_transmit();
+                    shooter_.transmit_zero_torque(tx);
+                    gimbal_.transmit_zero_torque(tx);
+                }
+            } catch (...) {
+            }
+        }
+
+        void update() { dr16_.update_status(); }
+
+        void command() {
+            auto tx = board_->start_transmit();
+            shooter_.command(tx);
+            gimbal_.command(tx);
         }
 
     protected:
-        void can_receive_callback(
-            [[maybe_unused]] const Spec::Can& can,
-            [[maybe_unused]] const View::Can& data) override {
-
+        void can_receive_callback(const Spec::Can& can, const View::Can& data) override {
+            // 非标准 CAN 帧直接丢弃：后面按 8 字节标准帧解包，FD/扩展帧格式不同
             if (data.is_fdcan || data.is_extended_can_id || data.is_remote_transmission)
                 [[unlikely]]
                 return;
 
-            for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
-                if (can != Spec::kCans[i])
-                    continue;
-
-                switch (data.can_id) {
-                case 0x141: std::get<device::LKMotor>(joint_[0]).store_status(data.can_data); break;
-                case 0x142: std::get<device::LKMotor>(joint_[1]).store_status(data.can_data); break;
-                case 0x183:
-                    std::get<device::JimiDynamic>(joint_[2]).store_status(data.can_data);
-                    break;
-                case 0x184:
-                    std::get<device::JimiDynamic>(joint_[3]).store_status(data.can_data);
-                    break;
-                case 0x145: std::get<device::LKMotor>(joint_[4]).store_status(data.can_data); break;
-                case 0x146: std::get<device::LKMotor>(joint_[5]).store_status(data.can_data); break;
-                case 0x147: std::get<device::LKMotor>(joint_[6]).store_status(data.can_data); break;
-                case 0x148: gripper_.store_status(data.can_data); break;
-                case 0x205: encoder_.store_status(data.can_data); break;
-                default: break;
-                }
-            }
+            if (shooter_.can_receive_callback(can, data))
+                return;
+            gimbal_.can_receive_callback(can, data);
         }
 
         void uart_receive_callback(const Spec::Uart& uart, const View::Uart& data) override {
             if (uart == Spec::kUarts.kDbus) {
                 dr16_.store_status(data.uart_data);
+            } else if (uart == Spec::kUarts.kUart0) {
+                auto* uart_data = data.uart_data.data();
+                referee_ring_buffer_.push_back_n(
+                    [&uart_data]() noexcept { return *uart_data++; }, data.uart_data.size());
             }
         }
 
+        void gpio_digital_read_result_callback(
+            const Spec::Gpio& gpio, const View::GpioDigital& data) override {
+            gimbal_.gpio_digital_read_result_callback(gpio, data);
+        }
+
+        void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
+            gimbal_.accelerometer_receive_callback(data);
+        }
+
+        void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
+            gimbal_.gyroscope_receive_callback(data);
+        }
+
     private:
+        Shooter& shooter_;
+        Gimbal& gimbal_;
+
         device::Dr16 dr16_;
+        rmcs_utility::RingBuffer<std::byte> referee_ring_buffer_{4096};
+        OutputInterface<rmcs_msgs::SerialInterface> referee_serial_;
 
-        std::array<JointMotor, 7> joint_;
-        device::LKMotor gripper_;
-        device::Encoder encoder_;
-
+        // 放在最后：析构时最先销毁，保证回调线程停下后其他成员才析构
         std::unique_ptr<librmcs::board::RmcsBoardLite> board_;
+    };
 
-    } arm_board_;
+    rclcpp::Logger logger_;
+    std::shared_ptr<TankCommand> tank_command_;
+    std::shared_ptr<MuzzleSpeedMonitor> muzzle_speed_monitor_;
 
-    rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr calibrate_subscription_;
+    OutputInterface<rmcs_msgs::Switch> switch_left_;
+    OutputInterface<rmcs_msgs::Switch> switch_right_;
+    OutputInterface<Eigen::Vector2d> joystick_left_;
+    OutputInterface<Eigen::Vector2d> joystick_right_;
+    OutputInterface<rmcs_msgs::Keyboard> keyboard_;
+    OutputInterface<rmcs_msgs::Mouse> mouse_;
+    OutputInterface<rmcs_msgs::Switch> rotary_knob_switch_;
+    OutputInterface<double> rotary_knob_;
+
+    std::atomic<bool> calibrate_requested_{false};
+
+    Shooter shooter_;
+    Gimbal gimbal_;
+    ShootingBoard shooting_board_;
+
+    rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr gimbal_calibrate_subscription_;
 };
 
 } // namespace rmcs_core::hardware
