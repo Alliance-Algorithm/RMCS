@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,15 @@ class WheelLegObservation
     , public rmcs_utility::NodeMixin {
 public:
     WheelLegObservation()
-        : Node{get_component_name(), node::options()} {
+        : Node{get_component_name(), node::options()}
+        , gyro_filter_tau_s_(read_gyro_filter_tau())
+        , gyro_filter_axes_mask_(read_gyro_filter_axes()) {
+        if (gyro_filter_tau_s_ > 0.) {
+            node::info(
+                "RL gyro observation LPF enabled: tau={:.6f} s, axes=[{},{},{}]",
+                gyro_filter_tau_s_, gyro_filter_axes_mask_[0], gyro_filter_axes_mask_[1],
+                gyro_filter_axes_mask_[2]);
+        }
         register_input("/wheel_leg/state/position", position_);
         register_input("/wheel_leg/state/velocity", velocity_);
         register_input("/wheel_leg/state/gravity", gravity_);
@@ -98,6 +107,8 @@ public:
         if (!*policy_enable_)
             return;
 
+        update_gyro_filter();
+
         const auto divisor = static_cast<std::size_t>(std::lround(*update_rate_ / *policy_rate_));
         if (last_sample_tick_ && *update_count_ - *last_sample_tick_ < divisor)
             return;
@@ -107,8 +118,47 @@ public:
     }
 
 private:
+    double read_gyro_filter_tau() {
+        const double tau = node::param_or("gyro_observation_filter_tau_s", 0.);
+        if (!std::isfinite(tau) || tau < 0. || tau > 0.05)
+            throw std::invalid_argument(
+                "gyro_observation_filter_tau_s must be finite and within [0.0, 0.05] s");
+        return tau;
+    }
+
+    std::array<bool, 3> read_gyro_filter_axes() {
+        const auto axes = node::param_or("gyro_observation_filter_axes", std::string{"pitch"});
+        if (axes == "pitch")
+            return {false, true, false};
+        if (axes == "roll_pitch")
+            return {true, true, false};
+        if (axes == "all")
+            return {true, true, true};
+        throw std::invalid_argument(
+            "gyro_observation_filter_axes must be 'pitch', 'roll_pitch', or 'all'");
+    }
+
+    void update_gyro_filter() {
+        if (gyro_filter_tau_s_ <= 0.)
+            return;
+        if (!gyro_->allFinite()) {
+            filtered_gyro_initialized_ = false;
+            return;
+        }
+        const double rate = *update_rate_;
+        if (!std::isfinite(rate) || rate <= 0. || !filtered_gyro_initialized_) {
+            filtered_gyro_ = *gyro_;
+            filtered_gyro_initialized_ = true;
+            return;
+        }
+        const double dt = 1. / rate;
+        const double alpha = dt / (gyro_filter_tau_s_ + dt);
+        filtered_gyro_ += alpha * (*gyro_ - filtered_gyro_);
+    }
+
     void reset() {
         last_sample_tick_.reset();
+        filtered_gyro_initialized_ = false;
         invalidate_frame();
     }
 
@@ -123,9 +173,11 @@ private:
     }
 
     void update_features() {
+        const bool use_filtered = gyro_filter_tau_s_ > 0. && filtered_gyro_initialized_;
         for (std::size_t i = 0; i < 3; ++i) {
             (*feature_command_)[i] = (*policy_command_)[i];
-            (*feature_gyro_)[i] = (*gyro_)[i];
+            (*feature_gyro_)[i] =
+                (use_filtered && gyro_filter_axes_mask_[i]) ? filtered_gyro_[i] : (*gyro_)[i];
             (*feature_gravity_)[i] = (*gravity_)[i];
         }
         *feature_height_ = *policy_height_;
@@ -162,6 +214,10 @@ private:
     std::size_t last_reset_count_ = 0;
     int last_rl_state_ = 0;
     bool last_policy_enable_ = false;
+    double gyro_filter_tau_s_ = 0.;
+    std::array<bool, 3> gyro_filter_axes_mask_{false, true, false};
+    Eigen::Vector3d filtered_gyro_ = Eigen::Vector3d::Zero();
+    bool filtered_gyro_initialized_ = false;
 };
 
 } // namespace rmcs_core::controller::chassis

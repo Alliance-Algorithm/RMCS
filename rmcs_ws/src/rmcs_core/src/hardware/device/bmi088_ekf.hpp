@@ -29,6 +29,7 @@ public:
         Eigen::Vector3d sensor_position_body_m = Eigen::Vector3d::Zero();
         double angular_acceleration_filter_tau_s = 0.01;
         double gyro_filter_tau_s = 0.0;
+        int gyro_filter_stages = 2;
         double stationary_bias_window_s = 0.0;
         Eigen::Vector3d gyro_bias_rad_per_sec = Eigen::Vector3d::Zero();
         filter::ImuEkf::Config ekf_config{};
@@ -63,6 +64,10 @@ public:
                        .norm()
                    > 1e-3)
             throw std::invalid_argument("IMU installation must be a proper rotation matrix");
+        if (!std::isfinite(config_.gyro_filter_tau_s) || config_.gyro_filter_tau_s < 0.0)
+            throw std::invalid_argument("IMU gyro filter tau must be finite and non-negative");
+        if (config_.gyro_filter_stages != 1 && config_.gyro_filter_stages != 2)
+            throw std::invalid_argument("IMU gyro filter stages must be 1 or 2");
     }
 
     Bmi088Ekf()
@@ -351,7 +356,10 @@ private:
         }
         const double alpha = dt / (config_.gyro_filter_tau_s + dt);
         gyro_stage_ += alpha * (gyro_rad_per_sec - gyro_stage_);
-        filtered_gyro_body_ += alpha * (gyro_stage_ - filtered_gyro_body_);
+        if (config_.gyro_filter_stages == 1)
+            filtered_gyro_body_ = gyro_stage_;
+        else
+            filtered_gyro_body_ += alpha * (gyro_stage_ - filtered_gyro_body_);
         return filtered_gyro_body_;
     }
 

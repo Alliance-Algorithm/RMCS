@@ -120,7 +120,8 @@ private:
                       .body_to_sensor = chassis_body_to_sensor(),
                       .sensor_position_body_m = {0.0, 0.0, -0.124},
                       .angular_acceleration_filter_tau_s = 0.025,
-                      .gyro_filter_tau_s = 0.002,
+                      .gyro_filter_tau_s = load_gyro_filter_tau_s(wheel_leg),
+                      .gyro_filter_stages = load_gyro_filter_stages(wheel_leg),
                       .stationary_bias_window_s = 5.0,
                       .gyro_bias_rad_per_sec = load_gyro_bias(wheel_leg),
                       .ekf_config =
@@ -130,6 +131,10 @@ private:
                           },
                   }) {
             using namespace device;
+
+            RCLCPP_INFO(
+                logger_, "Chassis BMI088 gyro LPF: stages=%d, tau=%.6f s",
+                load_gyro_filter_stages(wheel_leg), load_gyro_filter_tau_s(wheel_leg));
 
             wheel_leg.register_output(
                 "/wheel_leg/imu/acceleration", imu_acceleration_, Eigen::Vector3d::Zero());
@@ -396,6 +401,25 @@ private:
                     list)};
             }
             return matches.front();
+        }
+
+        static double load_gyro_filter_tau_s(rclcpp::Node& node) {
+            const double tau_s =
+                node.get_parameter_or<double>("chassis_imu_gyro_filter_tau_s", 0.001);
+            if (!std::isfinite(tau_s) || tau_s < 0.0 || tau_s > 0.05) {
+                throw std::invalid_argument{
+                    "chassis_imu_gyro_filter_tau_s must be finite and within [0.0, 0.05] s"};
+            }
+            return tau_s;
+        }
+
+        static int load_gyro_filter_stages(rclcpp::Node& node) {
+            const auto stages =
+                node.get_parameter_or<std::int64_t>("chassis_imu_gyro_filter_stages", 1);
+            if (stages != 1 && stages != 2) {
+                throw std::invalid_argument{"chassis_imu_gyro_filter_stages must be 1 or 2"};
+            }
+            return static_cast<int>(stages);
         }
 
         static Eigen::Vector3d load_gyro_bias(rclcpp::Node& node) {

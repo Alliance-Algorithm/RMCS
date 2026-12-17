@@ -128,7 +128,8 @@ public:
         update_command();
         if (fault_)
             return;
-        if (!update_action())
+        bool new_action = false;
+        if (!update_action(&new_action))
             return;
         if (*state_ == static_cast<int>(State::kRunning) && recovery_started_
             && -gravity_->z() < std::cos(std::numbers::pi / 4.)) {
@@ -136,11 +137,12 @@ public:
             fail("self-righting lost upright after RL takeover");
             return;
         }
-        if (!last_pd_tick_ || *update_count_ - *last_pd_tick_ >= kPdDivisor) {
-            if (*state_ == static_cast<int>(State::kRecovering))
+        const bool pd_due = !last_pd_tick_ || *update_count_ - *last_pd_tick_ >= kPdDivisor;
+        if (*state_ == static_cast<int>(State::kRecovering)) {
+            if (pd_due)
                 update_recovery();
-            else if (have_target_)
-                update_torque();
+        } else if (have_target_ && (pd_due || new_action)) {
+            update_torque();
         }
     }
 
@@ -331,7 +333,9 @@ private:
             -step, step);
     }
 
-    bool update_action() {
+    bool update_action(bool* accepted_new = nullptr) {
+        if (accepted_new)
+            *accepted_new = false;
         if (!*healthy_) {
             fail("inference worker failed");
             return false;
@@ -349,6 +353,8 @@ private:
             accepted_sequence_ = *action_sequence_;
             have_target_ = true;
             ticks_since_action_ = 0;
+            if (accepted_new)
+                *accepted_new = true;
         } else if (++ticks_since_action_ > kActionTimeoutTicks) {
             fail("policy result timeout");
             return false;
