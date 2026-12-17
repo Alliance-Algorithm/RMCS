@@ -135,6 +135,8 @@ private:
             joint3_mit_kd_ = mit_gain("joint3_mit_kd");
             joint4_mit_kp_ = mit_gain("joint4_mit_kp");
             joint4_mit_kd_ = mit_gain("joint4_mit_kd");
+            if (tank.has_parameter("pid_active_joint"))
+                pid_active_joint_ = static_cast<int>(tank.get_parameter("pid_active_joint").as_int());
 
             tank_command.register_input("/arm/joint_3/target_theta", joint3_target_theta_);
             tank_command.register_input("/arm/joint_4/target_theta", joint4_target_theta_);
@@ -156,6 +158,17 @@ private:
             gripper_.update();
             encoder_.update();
             dr16_.update_status();
+
+            if (!joint3_.has_feedback() || static_cast<int>(joint3_.get_state()) == 0x0F
+                || !joint4_.has_feedback() || static_cast<int>(joint4_.get_state()) == 0x0F) {
+                RCLCPP_WARN_THROTTLE(
+                    get_logger(), *get_clock(), 2000,
+                    "G6618 feedback invalid: j3(rx=%d, err=0x%X) j4(rx=%d, err=0x%X)",
+                    static_cast<int>(joint3_.has_feedback()),
+                    static_cast<unsigned>(joint3_.get_state()),
+                    static_cast<int>(joint4_.has_feedback()),
+                    static_cast<unsigned>(joint4_.get_state()));
+            }
 
             // log_can_scan();
         }
@@ -183,12 +196,14 @@ private:
                     Spec::kCans.kCan1,
                     {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
+                const bool j3_mit_active = (pid_active_joint_ == 0 || pid_active_joint_ == 3);
+                const bool j4_mit_active = (pid_active_joint_ == 0 || pid_active_joint_ == 4);
                 auto j3_cmd = joint3_.generate_mit_command(
-                    *joint3_target_theta_, 0.0, joint3_mit_kp_, joint3_mit_kd_,
-                    joint3_.get_control_torque());
+                    *joint3_target_theta_, 0.0, j3_mit_active ? joint3_mit_kp_ : 0.0,
+                    j3_mit_active ? joint3_mit_kd_ : 0.0, joint3_.get_control_torque());
                 auto j4_cmd = joint4_.generate_mit_command(
-                    *joint4_target_theta_, 0.0, joint4_mit_kp_, joint4_mit_kd_,
-                    joint4_.get_control_torque());
+                    *joint4_target_theta_, 0.0, j4_mit_active ? joint4_mit_kp_ : 0.0,
+                    j4_mit_active ? joint4_mit_kd_ : 0.0, joint4_.get_control_torque());
                 tx.can_transmit(
                     Spec::kCans.kCan0,
                     {.can_id = joint3_.get_mit_command_id(), .can_data = j3_cmd.as_bytes()});
@@ -316,6 +331,7 @@ private:
         double joint3_mit_kd_ = 0.0;
         double joint4_mit_kp_ = 0.0;
         double joint4_mit_kd_ = 0.0;
+        int pid_active_joint_ = 0;
         rmcs_executor::Component::InputInterface<double> joint3_target_theta_;
         rmcs_executor::Component::InputInterface<double> joint4_target_theta_;
         device::LKMotor joint5_;
