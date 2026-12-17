@@ -2,20 +2,157 @@ rmcs_bringup:
   ros__parameters:
     arm_type: "arm_7dof"
 
+/**:
+  # 理论上可以修改启动脚本直接从上面的 arm_type 决定轴数，但是有点复杂所以就这样吧（
+  ros__parameters:
+    num_axis: 7
+    # 0 = all joints, 1..7 = only tune this joint
+    # available for both common pid and mit pd controller
+    pid_active_joint: 0
+
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
     components:
       - rmcs_core::hardware::Tank -> tank
+      - rmcs_core::controller::arm::ArmConfig -> arm_config
+      - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
+      - rmcs_core::controller::arm::ArmSolver -> arm_solver
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
 
 tank:
   ros__parameters:
     board_serial_arm_board: ""
     joint1_zero_point: 0
-    joint2_zero_point: 0
-    joint3_zero_point: 0
-    joint4_zero_point: 0
-    joint5_zero_point: 0
-    joint6_zero_point: 0
-    joint7_zero_point: 0
-    gripper_zero_point: 0
+    joint2_zero_point: 3199
+    joint3_zero_point: 29671
+    joint4_zero_point: 28227
+    joint5_zero_point: 48766
+    joint6_zero_point: 62218
+    joint7_zero_point: 32003
+    gripper_zero_point: 11398
+
+    # 切换到 MIT 模式后需在此调整 PID 参数
+    joint3_mit_kp: 75.0
+    joint3_mit_kd: 5.0
+    joint4_mit_kp: 100.0
+    joint4_mit_kd: 4.0
+
+arm_config:
+  ros__parameters:
+    theta_jump_threshold: 0.1
+    theta_jump_window_ms: 30
+
+arm_solver:
+  ros__parameters:
+    # [friction, gravity_kdl, pid]
+    controller_list: [gravity_kdl, friction, pid]
+    friction_speed_threshold: [0.6, 0.3, 0.5, 0.32, 2.0, 2.0, 0.6]
+
+    joint_1_angle_kp: 0.0
+    joint_1_angle_ki: 0.0
+    joint_1_angle_kd: 0.0
+    joint_1_angle_output_min: -2.0
+    joint_1_angle_output_max: 2.0
+    joint_1_vel_kp: 0.0
+    joint_1_vel_ki: 0.0
+    joint_1_vel_kd: 0.0
+    joint_1_vel_output_min: -5.0
+    joint_1_vel_output_max: 5.0
+
+    joint_2_angle_kp: 15.0
+    joint_2_angle_ki: 0.0
+    joint_2_angle_kd: 0.3
+    joint_2_angle_output_min: -2.5
+    joint_2_angle_output_max: 2.5
+    joint_2_vel_kp: 18.0
+    joint_2_vel_ki: 0.0
+    joint_2_vel_kd: 0.0
+    joint_2_vel_output_min: -25.0
+    joint_2_vel_output_max: 25.0
+
+    # 切换到 MIT 模式后此处 PID 不生效
+    joint_3_angle_kp: 0.0
+    joint_3_angle_ki: 0.0
+    joint_3_angle_kd: 0.0
+    joint_3_angle_output_min: -2.0
+    joint_3_angle_output_max: 2.0
+    joint_3_vel_kp: 0.0
+    joint_3_vel_ki: 0.0
+    joint_3_vel_kd: 0.0
+    joint_3_vel_output_min: -8.0
+    joint_3_vel_output_max: 8.0
+
+    # 切换到 MIT 模式后此处 PID 不生效
+    joint_4_angle_kp: 0.0
+    joint_4_angle_ki: 0.0
+    joint_4_angle_kd: 0.0
+    joint_4_angle_output_min: -3.5
+    joint_4_angle_output_max: 3.5
+    joint_4_vel_kp: 0.0
+    joint_4_vel_ki: 0.0
+    joint_4_vel_kd: 0.0
+    joint_4_vel_output_min: -10.0
+    joint_4_vel_output_max: 10.0
+
+
+    joint_5_angle_kp: 360.0
+    joint_5_angle_ki: 0.0
+    joint_5_angle_kd: 8.0
+    joint_5_angle_output_min: -60.0
+    joint_5_angle_output_max: 60.0
+    joint_5_vel_kp: 0.32
+    joint_5_vel_ki: 0.0
+    joint_5_vel_kd: 0.0
+    joint_5_vel_output_min: -6.0
+    joint_5_vel_output_max: 6.0
+
+    joint_6_angle_kp: 420.0
+    joint_6_angle_ki: 0.0
+    joint_6_angle_kd: 9.0
+    joint_6_angle_output_min: -60.0
+    joint_6_angle_output_max: 60.0
+    joint_6_vel_kp: 0.36
+    joint_6_vel_ki: 0.0
+    joint_6_vel_kd: 0.0
+    joint_6_vel_output_min: -6.0
+    joint_6_vel_output_max: 6.0
+
+    joint_7_angle_kp: 50.0
+    joint_7_angle_ki: 0.0
+    joint_7_angle_kd: 1.5
+    joint_7_angle_output_min: -8.0
+    joint_7_angle_output_max: 8.0
+    joint_7_vel_kp: 0.09
+    joint_7_vel_ki: 0.0
+    joint_7_vel_kd: 0.0
+    joint_7_vel_output_min: -1.5
+    joint_7_vel_output_max: 1.5
+
+value_broadcaster:
+  ros__parameters:
+    forward_list:
+      - "/arm/joint_2/theta"
+      - "/arm/joint_3/theta"
+      - "/arm/joint_4/theta"
+      - "/arm/joint_5/theta"
+      - "/arm/joint_6/theta"
+      - "/arm/joint_7/theta"
+      - "/arm/joint_2/target_theta"
+      - "/arm/joint_3/target_theta"
+      - "/arm/joint_4/target_theta"
+      - "/arm/joint_5/target_theta"
+      - "/arm/joint_6/target_theta"
+      - "/arm/joint_7/target_theta"
+      - "/arm/joint_2/motor/torque"
+      - "/arm/joint_3/motor/torque"
+      - "/arm/joint_4/motor/torque"
+      - "/arm/joint_5/motor/torque"
+      - "/arm/joint_6/motor/torque"
+      - "/arm/joint_7/motor/torque"
+      - "/arm/joint_2/motor/control_torque"
+      - "/arm/joint_3/motor/control_torque"
+      - "/arm/joint_4/motor/control_torque"
+      - "/arm/joint_5/motor/control_torque"
+      - "/arm/joint_6/motor/control_torque"
+      - "/arm/joint_7/motor/control_torque"

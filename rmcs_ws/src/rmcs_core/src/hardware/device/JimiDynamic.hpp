@@ -52,9 +52,9 @@ class JimiDynamic {
 public:
     JimiDynamic(
         Component& status_component, Component& command_component, const std::string& name_prefix) {
-        status_component.register_output(name_prefix + "/angle", angle_, 0.0);
-        status_component.register_output(name_prefix + "/velocity", velocity_, 0.0);
-        status_component.register_output(name_prefix + "/torque", torque_, 0.0);
+        status_component.register_output(name_prefix + "/angle", angle_, NAN);
+        status_component.register_output(name_prefix + "/velocity", velocity_, NAN);
+        status_component.register_output(name_prefix + "/torque", torque_, NAN);
 
         status_component.register_output(name_prefix + "/motor", motor_, this);
 
@@ -99,9 +99,16 @@ public:
         if (can_result.size() != sizeof(CanPacket8)) [[unlikely]]
             return;
         can_result_.store(CanPacket8{can_result}, std::memory_order::relaxed);
+        feedback_received_.store(true, std::memory_order::release);
     }
 
     void update() {
+        if (!feedback_received_.load(std::memory_order::acquire)) {
+            *angle_ = NAN;
+            *velocity_ = NAN;
+            *torque_ = NAN;
+            return;
+        }
         uint8_t rx_buff[8];
         auto packet = can_result_.load(std::memory_order_relaxed);
         std::memcpy(rx_buff, packet.as_bytes().data(), sizeof(rx_buff));
@@ -165,9 +172,39 @@ public:
 
     // Arguments use the same user coordinates as feedback; gains are Nm/rad and Nm/(rad/s).
     CanPacket8 generate_mit_command(
-        double position, double velocity, double kp, double kd, double torque) {
+        double position, double velocity, double kp, double kd, double torque,
+        double current_angle = NAN) {
         uint64_t result = 0;
-        position = position_to_motor_angle(position);
+        const double current_pos = std::isfinite(current_angle) ? current_angle : *angle_;
+        if (!has_feedback() || !std::isfinite(current_pos)
+            || !std::isfinite(position) || !std::isfinite(velocity) || !std::isfinite(kp)
+            || !std::isfinite(kd) || !std::isfinite(torque)) {
+            constexpr uint16_t v_zero = 0x7FF;
+            const uint16_t p_int = static_cast<uint16_t>(raw_angle_);
+            const uint16_t t_int = static_cast<uint16_t>(double_to_uint(0.0, -TMAX, TMAX, 12));
+            uint8_t tx_buff[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            tx_buff[0] = p_int >> 8;
+            tx_buff[1] = p_int;
+            tx_buff[2] = v_zero >> 4;
+            tx_buff[3] = (v_zero & 0xF) << 4;
+            tx_buff[6] = t_int >> 8;
+            tx_buff[7] = t_int;
+            std::copy(tx_buff, tx_buff + 8, reinterpret_cast<uint8_t*>(&result));
+            return CanPacket8{result};
+        }
+
+        constexpr double kMaxPosErr = 1.48; // ~85 deg, safely inside 90 deg firmware limit
+        const double pos_err = std::clamp(
+            std::remainder(position - current_pos, 2 * std::numbers::pi), -kMaxPosErr,
+            kMaxPosErr);
+        position = current_pos + pos_err;
+
+        constexpr double kTwoPi = 2.0 * std::numbers::pi;
+        const double zero_angle = encoder_zero_point_ * raw_angle_to_angle_coefficient_ - PMAX;
+        const double current_wire = raw_angle_ * raw_angle_to_angle_coefficient_ - PMAX;
+        const double raw_target_wire = reverse * gear_ratio_ * position + zero_angle;
+        position = raw_target_wire + kTwoPi * std::round((current_wire - raw_target_wire) / kTwoPi);
+
         velocity = reverse * gear_ratio_ * velocity;
         kp /= gear_ratio_ * gear_ratio_;
         kd /= gear_ratio_ * gear_ratio_;
@@ -237,7 +274,9 @@ public:
     double get_angle() { return *angle_; }
     double get_velocity() { return *velocity_; }
     double get_torque() { return *torque_; }
+    double get_control_torque() const { return *control_torque_; }
     double get_state() const { return state; }
+    bool has_feedback() const { return feedback_received_.load(std::memory_order_acquire); }
     double get_T_coil() const { return T_coil; }
     double get_T_mos() const { return T_mos; }
 
@@ -254,6 +293,7 @@ public:
 
 private:
     std::atomic<CanPacket8> can_result_{CanPacket8{uint64_t{0}}};
+    std::atomic<bool> feedback_received_{false};
 
     double position_to_motor_angle(double position) const {
         double zero_angle = encoder_zero_point_ * raw_angle_to_angle_coefficient_ - PMAX;

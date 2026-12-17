@@ -2,6 +2,10 @@ rmcs_bringup:
   ros__parameters:
     arm_type: "arm_6dof"
 
+/**:
+  ros__parameters:
+    num_axis: 6
+
 rmcs_executor:
   ros__parameters:
     update_rate: 1000.0
