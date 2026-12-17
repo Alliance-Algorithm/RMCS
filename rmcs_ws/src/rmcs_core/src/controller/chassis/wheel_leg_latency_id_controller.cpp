@@ -59,7 +59,6 @@ public:
         wheel_excite_amp_nm_ = node::param_or<double>("wheel_excite_amplitude_nm", 1.2);
         wheel_backlash_step_nm_ = node::param_or<double>("wheel_backlash_step_nm", 1.0);
         max_wheel_torque_nm_ = node::param_or<double>("max_wheel_torque_nm", 2.5);
-        max_wheel_vel_rad_s_ = node::param_or<double>("max_wheel_velocity_rad_s", 30.0);
 
         prbs_bit_ms_ = static_cast<std::size_t>(std::max<int>(5, node::param_or<int>("prbs_bit_ms", 25)));
         stage_duration_s_ = node::param_or<double>("stage_duration_s", 12.0);
@@ -276,12 +275,6 @@ private:
                 return false;
             }
         }
-        for (int i = 4; i < 6; ++i) {
-            if (std::abs(dq[i]) > max_wheel_vel_rad_s_) {
-                trip_fault("wheel velocity limit exceeded on axis " + std::to_string(i));
-                return false;
-            }
-        }
         // Check mechanical hinge stops when actively exciting legs.
         for (int side = 0; side < 2; ++side) {
             const int hip = 2 * side, knee = hip + 1;
@@ -463,7 +456,7 @@ private:
     double leg_hinge_margin_rad_ = 0.12;
     double wheel_preload_rad_s_ = 6.0, wheel_preload_kp_ = 0.18;
     double wheel_excite_amp_nm_ = 1.2, wheel_backlash_step_nm_ = 1.0;
-    double max_wheel_torque_nm_ = 2.5, max_wheel_vel_rad_s_ = 30.0;
+    double max_wheel_torque_nm_ = 2.5;
     std::size_t prbs_bit_ms_ = 25;
     double stage_duration_s_ = 12.0, passive_duration_s_ = 15.0;
 

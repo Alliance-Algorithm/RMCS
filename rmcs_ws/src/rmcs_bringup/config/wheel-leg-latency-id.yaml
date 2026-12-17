@@ -118,7 +118,6 @@ wheel_leg_controller:
     wheel_excite_amplitude_nm: 1.2
     wheel_backlash_step_nm: 1.0
     max_wheel_torque_nm: 2.5
-    max_wheel_velocity_rad_s: 30.0
 
 gimbal_controller:
   ros__parameters:
