@@ -24,7 +24,7 @@ tank:
     joint2_zero_point: 3199
     joint3_zero_point: 29671
     joint4_zero_point: 28227
-    joint5_zero_point: 8059
+    joint5_zero_point: 48766
     joint6_zero_point: 62218
     joint7_zero_point: 32003
     gripper_zero_point: 11398
