@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Dense>
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rmcs_executor/component.hpp>
@@ -25,6 +26,8 @@ public:
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
         , num_axis_(get_parameter("num_axis").as_int())
         , theta_(num_axis_)
+        , lower_limit_(num_axis_)
+        , upper_limit_(num_axis_)
         , target_(num_axis_) {
         if (num_axis_ <= 0)
             throw std::invalid_argument("Parameter 'num_axis' must be positive");
@@ -34,10 +37,14 @@ public:
         register_input("urdf_loaded", is_loaded_);
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/switch/right", switch_right_);
+        register_input("/remote/joystick/left", joystick_left_);
+        register_input("/remote/joystick/right", joystick_right_);
 
         for (int64_t i = 0; i < num_axis_; ++i) {
             const auto prefix = "/arm/joint_" + std::to_string(i + 1);
             register_input(prefix + "/theta", theta_[i]);
+            register_input(prefix + "/lower_limit", lower_limit_[i]);
+            register_input(prefix + "/upper_limit", upper_limit_[i]);
             register_output(prefix + "/target_theta", target_[i], 0.0);
         }
 
@@ -56,13 +63,16 @@ public:
     }
 
     void update() override {
-        // Enable only when both switches are up after seeing a disarmed state, with URDF loaded
-        // and all joint feedback finite; any other combination cuts control and tracks theta.
+        // Enable in UP+UP (base/arm) or UP+MIDDLE (wrist) after seeing a disarmed state, with
+        // URDF loaded and all joint feedback finite; any other combination cuts control.
         const auto left = *switch_left_;
         const auto right = *switch_right_;
-        const bool switches_up =
+        const bool mode_pos =
             (left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::UP);
-        if (!switches_up)
+        const bool mode_ori =
+            (left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::MIDDLE);
+        const bool switches_active = mode_pos || mode_ori;
+        if (!switches_active)
             disarmed_seen_ = true;
 
         bool all_theta_finite = true;
@@ -73,7 +83,7 @@ public:
             }
         }
 
-        *enabled_ = switches_up && disarmed_seen_ && *is_loaded_ && all_theta_finite;
+        *enabled_ = switches_active && disarmed_seen_ && *is_loaded_ && all_theta_finite;
         *gripper_control_torque_ = NAN;
 
         if (!*enabled_) {
@@ -97,13 +107,42 @@ public:
         }
         last_enabled_ = true;
 
+        auto apply_delta = [this](int64_t joint_idx, double delta) {
+            if (joint_idx < 0 || joint_idx >= num_axis_ || !std::isfinite(*target_[joint_idx]))
+                return;
+            *target_[joint_idx] += delta;
+            if (std::isfinite(*lower_limit_[joint_idx])
+                && std::isfinite(*upper_limit_[joint_idx])) {
+                *target_[joint_idx] = std::clamp(
+                    *target_[joint_idx], *lower_limit_[joint_idx], *upper_limit_[joint_idx]);
+            }
+        };
+
         const int64_t idx = pending_joint_.exchange(-1, std::memory_order_acquire);
         if (idx >= 0 && idx < num_axis_ && std::isfinite(*target_[idx])) {
             const double delta = pending_delta_.load(std::memory_order_relaxed);
-            *target_[idx] += delta;
+            apply_delta(idx, delta);
             RCLCPP_INFO(
                 get_logger(), "Step joint_%lld by %+.3f rad -> target=%+.3f rad",
                 static_cast<long long>(idx + 1), delta, *target_[idx]);
+        }
+
+        auto apply_stick = [&apply_delta](int64_t joint_idx, double stick, double step) {
+            constexpr double kDeadband = 0.05;
+            if (std::abs(stick) > kDeadband)
+                apply_delta(joint_idx, step * stick);
+        };
+        if (mode_pos) {
+            constexpr double kPosStep = 0.001;
+            apply_stick(0, joystick_left_->y(), kPosStep);
+            apply_stick(1, joystick_right_->x(), kPosStep);
+            apply_stick(2, joystick_right_->y(), kPosStep);
+            apply_stick(3, joystick_left_->x(), kPosStep);
+        } else {
+            constexpr double kOriStep = 0.002;
+            apply_stick(4, joystick_left_->x(), kOriStep);
+            apply_stick(5, joystick_left_->y(), kOriStep);
+            apply_stick(6, joystick_right_->x(), kOriStep);
         }
     }
 
@@ -119,7 +158,11 @@ private:
     bool last_enabled_ = false;
     InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
+    InputInterface<Eigen::Vector2d> joystick_left_;
+    InputInterface<Eigen::Vector2d> joystick_right_;
     std::vector<InputInterface<double>> theta_;
+    std::vector<InputInterface<double>> lower_limit_;
+    std::vector<InputInterface<double>> upper_limit_;
     std::vector<OutputInterface<double>> target_;
 };
 
