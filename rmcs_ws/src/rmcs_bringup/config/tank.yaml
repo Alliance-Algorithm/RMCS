@@ -33,10 +33,15 @@ tank:
     gripper_zero_point: 11398
 
     # 切换到 MIT 模式后需在此调整 PID 参数
-    joint3_mit_kp: 55.0
-    joint3_mit_kd: 4.0
+    joint3_mit_kp: 75.0
+    joint3_mit_kd: 10.0
     joint4_mit_kp: 100.0
     joint4_mit_kd: 4.0
+
+arm_config:
+  ros__parameters:
+    theta_jump_threshold: 0.1
+    theta_jump_window_ms: 30
 
 arm_solver:
   ros__parameters:
@@ -55,7 +60,7 @@ arm_solver:
     joint_1_vel_output_min: -5.0
     joint_1_vel_output_max: 5.0
 
-    joint_2_angle_kp: 12.0
+    joint_2_angle_kp: 15.0
     joint_2_angle_ki: 0.0
     joint_2_angle_kd: 0.3
     joint_2_angle_output_min: -2.5
@@ -133,6 +138,12 @@ value_broadcaster:
       - "/arm/joint_5/theta"
       - "/arm/joint_6/theta"
       - "/arm/joint_7/theta"
+      - "/arm/joint_2/target_theta"
+      - "/arm/joint_3/target_theta"
+      - "/arm/joint_4/target_theta"
+      - "/arm/joint_5/target_theta"
+      - "/arm/joint_6/target_theta"
+      - "/arm/joint_7/target_theta"
       - "/arm/joint_2/motor/torque"
       - "/arm/joint_3/motor/torque"
       - "/arm/joint_4/motor/torque"

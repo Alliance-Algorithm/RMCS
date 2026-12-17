@@ -1,12 +1,14 @@
 #include "sensor_msgs/msg/joint_state.hpp"
 #include "std_msgs/msg/string.hpp"
 #include <Eigen/Dense>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
 #include <rclcpp/publisher.hpp>
@@ -27,6 +29,15 @@ public:
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
         , num_axis_(get_parameter("num_axis").as_int())
+        , theta_jump_threshold_(
+              has_parameter("theta_jump_threshold")
+                  ? get_parameter("theta_jump_threshold").as_double()
+                  : 0.1)
+        , theta_jump_window_ms_(
+              has_parameter("theta_jump_window_ms")
+                  ? get_parameter("theta_jump_window_ms").as_int()
+                  : 30)
+        , angle_filters_(num_axis_)
         , joint_motor_angle(num_axis_)
         , joint_motor_velocity(num_axis_)
         , joint_motor_torque(num_axis_) {
@@ -61,15 +72,16 @@ public:
     void update() override {
         std::lock_guard<std::mutex> lock(data_mutex_);
         for (int64_t i = 0; i < num_axis_; ++i) {
-            const double angle = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
-            joint[i].update(angle, *joint_motor_velocity[i], *joint_motor_torque[i]);
+            const double raw_angle = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+            joint[i].update(
+                filter_angle(i, raw_angle), *joint_motor_velocity[i], *joint_motor_torque[i]);
         }
         static int count{0};
         if (++count >= 9) {
             count = 0;
             bool all_finite = true;
             for (int64_t i = 0; i < num_axis_; ++i) {
-                const double pos = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+                const double pos = joint[i].get_angle();
                 if (!std::isfinite(pos) || !std::isfinite(*joint_motor_velocity[i])) {
                     all_finite = false;
                     break;
@@ -83,7 +95,7 @@ public:
                 msg.position.resize(num_axis_);
                 msg.velocity.resize(num_axis_);
                 for (int64_t i = 0; i < num_axis_; ++i) {
-                    msg.position[i] = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+                    msg.position[i] = joint[i].get_angle();
                     msg.velocity[i] = *joint_motor_velocity[i];
                 }
                 joint_states_pub->publish(msg);
@@ -92,7 +104,54 @@ public:
     }
 
 private:
+    struct AngleFilter {
+        bool initialized = false;
+        double last_valid = NAN;
+        int64_t reject_ticks = 0;
+    };
+
+    double filter_angle(int64_t i, double raw_angle) {
+        auto& f = angle_filters_[i];
+        if (!std::isfinite(raw_angle))
+            return f.initialized ? f.last_valid : raw_angle;
+
+        if (!f.initialized || theta_jump_threshold_ <= 0.0 || theta_jump_window_ms_ <= 0) {
+            f.initialized = true;
+            f.last_valid = raw_angle;
+            f.reject_ticks = 0;
+            return raw_angle;
+        }
+
+        const double delta = std::remainder(raw_angle - f.last_valid, 2.0 * std::numbers::pi);
+        if (std::abs(delta) <= theta_jump_threshold_) {
+            f.last_valid = raw_angle;
+            f.reject_ticks = 0;
+            return raw_angle;
+        }
+
+        ++f.reject_ticks;
+        if (f.reject_ticks < theta_jump_window_ms_) {
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), *get_clock(), 2000,
+                "Ignored joint_%lld theta jump: %.4f -> %.4f (delta=%+.4f rad)",
+                static_cast<long long>(i + 1), f.last_valid, raw_angle, delta);
+            return f.last_valid;
+        }
+
+        RCLCPP_WARN(
+            get_logger(),
+            "Resynced joint_%lld theta after %lld ms jump: %.4f -> %.4f (delta=%+.4f rad)",
+            static_cast<long long>(i + 1), static_cast<long long>(f.reject_ticks), f.last_valid,
+            raw_angle, delta);
+        f.last_valid = raw_angle;
+        f.reject_ticks = 0;
+        return raw_angle;
+    }
+
     const int64_t num_axis_;
+    const double theta_jump_threshold_;
+    const int64_t theta_jump_window_ms_;
+    std::vector<AngleFilter> angle_filters_;
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_states_pub;
 
     void modify_link_length(const urdf::Model& model) {

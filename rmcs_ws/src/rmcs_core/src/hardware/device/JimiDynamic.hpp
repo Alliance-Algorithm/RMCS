@@ -114,18 +114,6 @@ public:
         std::memcpy(rx_buff, packet.as_bytes().data(), sizeof(rx_buff));
         id = rx_buff[0] & 0x0F;
         state = rx_buff[0] >> 4;
-        if (state == 0x0F) {
-            if (!valid_feedback_received_) {
-                *angle_ = NAN;
-                *velocity_ = NAN;
-                *torque_ = NAN;
-            } else {
-                *velocity_ = 0.0;
-                *torque_ = 0.0;
-            }
-            return;
-        }
-        valid_feedback_received_ = true;
         uint16_t p_int = (rx_buff[1] << 8) | rx_buff[2];
         uint16_t v_int = (rx_buff[3] << 4) | (rx_buff[4] >> 4);
         uint16_t t_int = ((rx_buff[4] & 0xF) << 8) | rx_buff[5];
@@ -184,9 +172,11 @@ public:
 
     // Arguments use the same user coordinates as feedback; gains are Nm/rad and Nm/(rad/s).
     CanPacket8 generate_mit_command(
-        double position, double velocity, double kp, double kd, double torque) {
+        double position, double velocity, double kp, double kd, double torque,
+        double current_angle = NAN) {
         uint64_t result = 0;
-        if (!valid_feedback_received_ || state == 0x0F || !std::isfinite(*angle_)
+        const double current_pos = std::isfinite(current_angle) ? current_angle : *angle_;
+        if (!has_feedback() || !std::isfinite(current_pos)
             || !std::isfinite(position) || !std::isfinite(velocity) || !std::isfinite(kp)
             || !std::isfinite(kd) || !std::isfinite(torque)) {
             constexpr uint16_t v_zero = 0x7FF;
@@ -204,13 +194,10 @@ public:
         }
 
         constexpr double kMaxPosErr = 1.48; // ~85 deg, safely inside 90 deg firmware limit
-        const double current_pos = *angle_;
-        if (std::isfinite(current_pos)) {
-            const double pos_err = std::clamp(
-                std::remainder(position - current_pos, 2 * std::numbers::pi), -kMaxPosErr,
-                kMaxPosErr);
-            position = current_pos + pos_err;
-        }
+        const double pos_err = std::clamp(
+            std::remainder(position - current_pos, 2 * std::numbers::pi), -kMaxPosErr,
+            kMaxPosErr);
+        position = current_pos + pos_err;
 
         position = position_to_motor_angle(position);
         velocity = reverse * gear_ratio_ * velocity;
@@ -302,7 +289,6 @@ public:
 private:
     std::atomic<CanPacket8> can_result_{CanPacket8{uint64_t{0}}};
     std::atomic<bool> feedback_received_{false};
-    bool valid_feedback_received_ = false;
 
     double position_to_motor_angle(double position) const {
         double zero_angle = encoder_zero_point_ * raw_angle_to_angle_coefficient_ - PMAX;
