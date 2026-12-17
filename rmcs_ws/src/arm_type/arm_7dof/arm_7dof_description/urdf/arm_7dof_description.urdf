@@ -282,7 +282,7 @@
       effort="30.0"
       velocity="10.0" />
     <dynamics
-      friction="0.8" />
+      friction="1.0" />
   </joint>
   <link
     name="link_5">

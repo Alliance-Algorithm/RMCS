@@ -8,7 +8,7 @@ rmcs_bringup:
     num_axis: 7
     # 0 = all joints, 1..7 = only tune this joint
     # available for both common pid and mit pd controller
-    pid_active_joint: 2
+    pid_active_joint: 0
 
 rmcs_executor:
   ros__parameters:
@@ -33,16 +33,16 @@ tank:
     gripper_zero_point: 11398
 
     # 切换到 MIT 模式后需在此调整 PID 参数
-    joint3_mit_kp: 65.0
-    joint3_mit_kd: 5.0
-    joint4_mit_kp: 80.0
-    joint4_mit_kd: 3.5
+    joint3_mit_kp: 55.0
+    joint3_mit_kd: 4.0
+    joint4_mit_kp: 100.0
+    joint4_mit_kd: 4.0
 
 arm_solver:
   ros__parameters:
     # [friction, gravity_kdl, pid]
     controller_list: [gravity_kdl, friction, pid]
-    friction_speed_threshold: [0.6, 0.3, 0.5, 0.4, 2.0, 2.0, 0.6]
+    friction_speed_threshold: [0.6, 0.3, 0.5, 0.32, 2.0, 2.0, 0.6]
 
     joint_1_angle_kp: 0.0
     joint_1_angle_ki: 0.0
