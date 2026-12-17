@@ -50,7 +50,7 @@ foldable_sentry:
     roll_motor_zero_point: 36605
     top_yaw_motor_zero_point: 3433
     pitch_motor_zero_point: 28369
-    bottom_yaw_motor_zero_point: 1226
+    bottom_yaw_motor_zero_point: 6579
 
 auto_aim_capturer:
   ros__parameters:
@@ -109,7 +109,6 @@ omni_wheel_controller:
   ros__parameters:
     slip_observer:
       enabled: true
-      # 2026-12-17 静置标定及正常行驶回放。尚未验证实际打滑时的闭环效果。
       observation_only: false
       imu_position: [0.023, 0.235, 0.0]  # 底盘中心指向 IMU，车体系，m
       gyro_bias: [-0.002835, -0.000842, -0.003794]  # rad/s
@@ -138,6 +137,7 @@ value_broadcaster:
   ros__parameters:
     forward_list:
       - /gimbal/bottom_yaw/angle
+      - /gimbal/bottom_yaw/velocity
       - /gimbal/pitch/angle
       - /chassis/slip/diagonal_13
       - /chassis/slip/diagonal_24
@@ -176,7 +176,7 @@ gimbal_controller:
     bottom_yaw_angle_kp: 16.0
     bottom_yaw_angle_ki: 0.003
     bottom_yaw_angle_kd: 0.0
-    bottom_yaw_velocity_kp: 2.8
+    bottom_yaw_velocity_kp: 1.9
     bottom_yaw_velocity_ki: 0.00
     bottom_yaw_velocity_kd: 0.0
 
@@ -239,7 +239,7 @@ gimbal_controller:
     roll_velocity_output_min: -15.0
     roll_velocity_output_max: 15.0
 
-    bottom_yaw_angle_output_min: -10.0
+    bottom_yaw_angle_output_min: -10.0 
     bottom_yaw_angle_output_max: 10.0
     bottom_yaw_velocity_output_min: -10.0
     bottom_yaw_velocity_output_max: 10.0

@@ -1,8 +1,5 @@
 #pragma once
 
-#include <array>
-#include <chrono>
-
 #include <eigen3/Eigen/Geometry>
 #include <rmcs_msgs/board_clock.hpp>
 
@@ -15,11 +12,8 @@ struct ChassisImuSample {
     Eigen::Vector3d accel_body = Eigen::Vector3d::Zero(); // Specific force, m/s^2
     BoardClock::time_point gyro_timestamp{};
     BoardClock::time_point accel_timestamp{};
-
-    // Host reception times. A default time point means no real sample has arrived yet.
-    std::chrono::steady_clock::time_point gyro_received{};
-    std::chrono::steady_clock::time_point accel_received{};
-    std::array<std::chrono::steady_clock::time_point, 4> wheel_received{}; // LF, LB, RB, RF
+    bool gyro_valid = false;
+    bool accel_valid = false;
 };
 
 } // namespace rmcs_msgs

@@ -1,12 +1,10 @@
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -437,21 +435,16 @@ private:
             dr16_.update_status();
             supercap_.update_status();
 
+            for (auto& motor : chassis_wheel_motors_)
+                motor.update_status();
             {
-                // Keep every reported wheel velocity paired with its CAN receive time.
                 const auto guard = std::scoped_lock{feedback_mutex_};
-                for (auto& motor : chassis_wheel_motors_)
-                    motor.update_status();
                 *chassis_imu_sample_ = feedback_;
             }
             const auto& sample = *chassis_imu_sample_;
-            const auto now = std::chrono::steady_clock::now();
-            constexpr auto timeout = std::chrono::milliseconds{10};
             for (int i = 0; i < 3; ++i) {
-                *accel_outputs_[i] =
-                    now - sample.accel_received <= timeout ? sample.accel_body[i] : kNaN;
-                *gyro_outputs_[i] =
-                    now - sample.gyro_received <= timeout ? sample.gyro_body[i] : kNaN;
+                *accel_outputs_[i] = sample.accel_valid ? sample.accel_body[i] : kNaN;
+                *gyro_outputs_[i] = sample.gyro_valid ? sample.gyro_body[i] : kNaN;
             }
             tf_->set_state<BaseLink, LeftFrontWheelLink>(chassis_wheel_motors_[0].angle());
             tf_->set_state<BaseLink, LeftBackWheelLink>(chassis_wheel_motors_[1].angle());
@@ -512,16 +505,10 @@ private:
             const auto& can_data = data.can_data;
 
             if (can == Spec::kCans.kCan3) {
-                for (size_t i = 0; i < std::size(chassis_wheel_motors_); ++i) {
-                    auto& motor = chassis_wheel_motors_[i];
-                    if (can_id != motor.recv_id() || can_data.size() != 8)
-                        continue;
-                    const auto received = std::chrono::steady_clock::now();
-                    const auto guard = std::scoped_lock{feedback_mutex_};
-                    motor.store_status(can_data);
-                    feedback_.wheel_received[i] = received;
-                    break;
-                }
+                /*^^*/ chassis_wheel_motors_[0].match_then_store_status(can_id, can_data)
+                    || chassis_wheel_motors_[1].match_then_store_status(can_id, can_data)
+                    || chassis_wheel_motors_[2].match_then_store_status(can_id, can_data)
+                    || chassis_wheel_motors_[3].match_then_store_status(can_id, can_data);
 
                 monitor_.tick("Chassis::Can3", can_id);
             } else if (can == Spec::kCans.kCan2) {
@@ -553,22 +540,19 @@ private:
         }
 
         void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
-            const auto received = std::chrono::steady_clock::now();
             const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
             const auto accel = bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
             monitor_.tick("Chassis::Imu", "Acc");
 
             const auto guard = std::scoped_lock{feedback_mutex_};
-            if (feedback_.accel_received != std::chrono::steady_clock::time_point{}
-                && timestamp <= feedback_.accel_timestamp)
+            if (feedback_.accel_valid && timestamp <= feedback_.accel_timestamp)
                 return;
             feedback_.accel_body = accel;
             feedback_.accel_timestamp = timestamp;
-            feedback_.accel_received = received;
+            feedback_.accel_valid = true;
         }
 
         void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
-            const auto received = std::chrono::steady_clock::now();
             monitor_.tick("Chassis::Imu", "Gyr");
             const auto timestamp = board_clock_lifter_.lift_timestamp(data.timestamp_quarter_us);
             if (!timestamp.has_value())
@@ -580,13 +564,12 @@ private:
                 return;
 
             const auto guard = std::scoped_lock{feedback_mutex_};
-            if (feedback_.gyro_received != std::chrono::steady_clock::time_point{}
-                && snapshot->timestamp <= feedback_.gyro_timestamp)
+            if (feedback_.gyro_valid && snapshot->timestamp <= feedback_.gyro_timestamp)
                 return;
             feedback_.orientation = snapshot->orientation;
             feedback_.gyro_body = snapshot->gyro_body;
             feedback_.gyro_timestamp = snapshot->timestamp;
-            feedback_.gyro_received = received;
+            feedback_.gyro_valid = true;
         }
 
         OutputInterface<rmcs_description::tunnel_sentry::Tf>& tf_;
