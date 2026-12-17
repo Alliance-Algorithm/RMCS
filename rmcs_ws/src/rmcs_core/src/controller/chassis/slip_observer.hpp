@@ -47,12 +47,8 @@ public:
         : config_(config)
         , wheel_radius_(wheel_radius)
         , span_(span) {
-        if (!(config.window_ms >= 10 && config.window_ms <= 200)
-            || !(config.gyro_filter_cutoff > 0 && config.gyro_filter_cutoff <= 500)
-            || !(config.accel_filter_cutoff > 0 && config.accel_filter_cutoff <= 500)
-            || !config.imu_position.allFinite() || !config.gyro_bias.allFinite()
-            || !config.accel_bias.allFinite())
-            throw std::invalid_argument("Invalid omni wheel slip observer parameters");
+        if (!(config.window_ms >= 10 && config.window_ms <= 200))
+            throw std::invalid_argument("Slip observer window must be between 10 and 200 ms");
     }
 
     void reset() {
@@ -70,7 +66,6 @@ public:
         const double offset = seconds(imu.accel_timestamp - imu.gyro_timestamp);
         if (!fresh(imu.gyro_received) || !fresh(imu.accel_received)
             || !std::ranges::all_of(imu.wheel_received, fresh) || std::abs(offset) > 0.005
-            || !velocities.allFinite() || !imu.accel_body.allFinite() || !imu.gyro_body.allFinite()
             || !(std::abs(imu.orientation.squaredNorm() - 1.0) < 0.01)
             || imu.gyro_body.cwiseAbs().maxCoeff() >= 0.98 * 2000 * std::numbers::pi / 180
             || imu.accel_body.cwiseAbs().maxCoeff() >= 0.98 * 6 * 9.81) {

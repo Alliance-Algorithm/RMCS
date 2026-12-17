@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-#include <stdexcept>
 
 #include "controller/chassis/slip_observer.hpp"
 
@@ -24,20 +23,7 @@ public:
     };
 
     explicit TractionController(const Config& config)
-        : config_(config) {
-        if (!(0.0 <= config.rotation_slip_exit
-              && config.rotation_slip_exit < config.rotation_slip_enter)
-            || !(
-                0.0 <= config.translation_slip_exit
-                && config.translation_slip_exit < config.translation_slip_enter)
-            || !(config.confirm_time_ms > 0 && config.recovery_time_ms >= 0)
-            || !(config.min_traction_ratio > 0 && config.min_traction_ratio <= 1)
-            || !(config.decrease_rate > 0 && config.recovery_rate > 0)
-            || !std::isfinite(
-                config.rotation_slip_enter + config.translation_slip_enter + config.confirm_time_ms
-                + config.recovery_time_ms + config.decrease_rate + config.recovery_rate))
-            throw std::invalid_argument("Invalid omni wheel traction parameters");
-    }
+        : config_(config) {}
 
     void reset() {
         ratio_.setOnes();
@@ -45,7 +31,7 @@ public:
     }
 
     Eigen::Vector4d update(const SlipObserver::Result& slip, const Eigen::Vector4d& torque) {
-        if (!slip.gyro_valid || !torque.allFinite()) {
+        if (!slip.gyro_valid) {
             reset();
             return ratio_;
         }

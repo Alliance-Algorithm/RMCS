@@ -17,16 +17,9 @@ public:
         const Eigen::Vector4d& velocities, const Eigen::Vector2d& demand,
         const Eigen::Vector2d& lambda, const Eigen::Vector4d& pid, const Eigen::Vector4d& limits,
         double power_limit) {
-        if (!velocities.allFinite() || !demand.allFinite() || demand.x() < 0.0
-            || !lambda.allFinite() || !pid.allFinite() || !limits.allFinite()
-            || limits.minCoeff() < 0.0 || std::isnan(power_limit) || power_limit < 0.0)
-            return Eigen::Vector4d::Zero();
-
         // Boost mode can request unlimited power. Keep the QCP finite using the box upper bound.
         const double losses = k2_ * velocities.squaredNorm() - no_load_power_;
         const double power_bound = k1_ * limits.squaredNorm() + velocities.cwiseAbs().dot(limits);
-        if (!std::isfinite(losses) || !std::isfinite(power_bound))
-            return Eigen::Vector4d::Zero();
         const double budget = std::min(power_limit - losses, power_bound);
         auto excess = [&](const Eigen::Vector4d& torque) {
             return k1_ * torque.squaredNorm() + velocities.dot(torque) - budget;
@@ -62,8 +55,6 @@ public:
         const Eigen::Vector4d bias = along_ray(Eigen::Vector4d::Zero(), pid);
         const Eigen::Vector4d translation{lambda.x(), lambda.y(), -lambda.x(), -lambda.y()};
         const Eigen::Vector4d requested = (translation * demand.x()).array() + demand.y();
-        if (!requested.allFinite())
-            return Eigen::Vector4d::Zero();
         if (feasible(bias + requested))
             return bias + requested;
 

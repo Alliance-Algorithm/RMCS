@@ -199,19 +199,14 @@ private:
         else
             q_inv = q.inverse();
         auto q_inv_view = q_inv.selfadjointView<Eigen::Upper>();
-        const double radius_squared = p.dot(q_inv_view * p) - 2 * r;
-        if (radius_squared < 0.0)
-            return Eigen::Vector2d::Constant(nan_);
-        double lambda_inv = std::sqrt(radius_squared / objective.dot(q_inv_view * objective));
+        double lambda_inv =
+            std::sqrt((p.dot(q_inv_view * p) - 2 * r) / objective.dot(q_inv_view * objective));
 
         return q_inv_view * (lambda_inv * objective - p);
     }
 
     static bool is_point_inside_polygon(
         const Eigen::Vector2d& p, const std::vector<Eigen::Vector2d>& polygon) {
-        if (!p.allFinite())
-            return false;
-
         // https://stackoverflow.com/a/63436180
 
         // Helper function to check if a point is between two values
@@ -288,8 +283,6 @@ private:
                 Eigen::Vector2d dx = x2 - x1;
 
                 double a = 0.5 * dx.dot(q * dx);
-                if (a == 0.0)    // Clipping can leave two coincident vertices.
-                    continue;
                 double b = x1.dot(q * dx) + p.dot(dx);
                 double c = 0.5 * x1.dot(q * x1) + p.dot(x1) + r;
                 double delta = b * b - 4 * a * c;

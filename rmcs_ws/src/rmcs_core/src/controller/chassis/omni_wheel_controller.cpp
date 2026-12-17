@@ -79,8 +79,7 @@ public:
             const auto& limit = wheels_[i].max_torque;
             limits[i] = limit.ready() ? *limit : *wheels_.front().max_torque;
         }
-        if (!chassis_control_velocity_->vector.allFinite() || !velocities.allFinite()
-            || !limits.allFinite() || limits.minCoeff() <= 0.0 || !(*power_limit_ >= 0.0)) {
+        if (std::isnan(chassis_control_velocity_->vector[0])) {
             reset_all_controls();
             return;
         }
