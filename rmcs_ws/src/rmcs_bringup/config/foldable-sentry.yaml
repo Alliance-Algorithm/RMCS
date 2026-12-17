@@ -137,12 +137,7 @@ value_broadcaster:
   ros__parameters:
     forward_list:
       - /gimbal/bottom_yaw/angle
-      - /gimbal/bottom_yaw/velocity
       - /gimbal/pitch/angle
-      - /chassis/slip/diagonal_13
-      - /chassis/slip/diagonal_24
-      - /chassis/slip/translation_x
-      - /chassis/slip/translation_y
       
 
 

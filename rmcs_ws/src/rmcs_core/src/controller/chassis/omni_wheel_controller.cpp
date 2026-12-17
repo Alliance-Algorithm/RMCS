@@ -2,7 +2,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -364,12 +363,7 @@ public:
             // Older providers only expose the common limit through the left-front motor.
             register_input(prefix + "max_torque", wheel.max_torque, i == 0);
             register_output(prefix + "control_torque", wheel.command, 0.0);
-            register_output(prefix + "traction_ratio", wheel.ratio, 1.0);
         }
-        register_output("/chassis/slip/diagonal_13", diagonal_13_, nan_);
-        register_output("/chassis/slip/diagonal_24", diagonal_24_, nan_);
-        register_output("/chassis/slip/translation_x", translation_x_, nan_);
-        register_output("/chassis/slip/translation_y", translation_y_, nan_);
     }
 
     void before_updating() override {
@@ -407,7 +401,6 @@ public:
                 feedback[i] = *wheels_[i].feedback;
             const auto slip = observer_.update(*imu_, velocities);
             ratio = traction_.update(slip, feedback);
-            publish_slip(slip, ratio);
             if (observation_only_)
                 ratio.setOnes();
         }
@@ -425,7 +418,7 @@ public:
 private:
     struct Wheel {
         InputInterface<double> velocity, feedback, max_torque;
-        OutputInterface<double> command, ratio;
+        OutputInterface<double> command;
     };
 
     struct ChassisControlTorque {
@@ -472,21 +465,11 @@ private:
         return c;
     }
 
-    void publish_slip(const SlipObserver::Result& slip, const Eigen::Vector4d& ratio) {
-        *diagonal_13_ = slip.gyro_valid ? slip.diagonal.x() : nan_;
-        *diagonal_24_ = slip.gyro_valid ? slip.diagonal.y() : nan_;
-        *translation_x_ = slip.translation_valid ? slip.translation.x() : nan_;
-        *translation_y_ = slip.translation_valid ? slip.translation.y() : nan_;
-        for (int i = 0; i < 4; ++i)
-            *wheels_[i].ratio = ratio[i];
-    }
-
     void reset_all_controls() {
         for (auto& wheel : wheels_)
             *wheel.command = 0.0;
         observer_.reset();
         traction_.reset();
-        publish_slip({}, Eigen::Vector4d::Ones());
         translational_velocity_pid_calculator_.reset();
         angular_velocity_pid_calculator_.reset();
         wheel_velocity_pid_.reset();
@@ -528,7 +511,6 @@ private:
         return wheel_velocity_pid_.update(wheel_control_velocity - wheel_velocities);
     }
 
-    static constexpr double nan_ = std::numeric_limits<double>::quiet_NaN();
     static constexpr double g_ = 9.81;
     static constexpr double mass_ = 22.0;
     static constexpr double moment_of_inertia_ = 4.08;
@@ -541,7 +523,6 @@ private:
     InputInterface<rmcs_description::BaseLink::DirectionVector> chassis_control_velocity_;
     InputInterface<double> power_limit_;
     InputInterface<rmcs_msgs::ChassisImuSample> imu_;
-    OutputInterface<double> diagonal_13_, diagonal_24_, translation_x_, translation_y_;
     bool slip_enabled_;
     const bool observation_only_;
     SlipObserver observer_;

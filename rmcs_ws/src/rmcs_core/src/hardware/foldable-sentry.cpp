@@ -360,8 +360,6 @@ private:
     };
 
     class ChassisBoard final : public librmcs::board::RmcsBoardLite::Callback {
-        static constexpr auto kNaN = std::numeric_limits<double>::quiet_NaN();
-
     public:
         explicit ChassisBoard(
             FoldableSentry& sentry, rmcs_executor::Component& sentry_command,
@@ -386,14 +384,6 @@ private:
             sentry.register_output("/chassis/yaw/velocity_imu", chassis_yaw_velocity_imu_, 0.0);
             sentry.register_output("/chassis/pitch_imu", chassis_pitch_imu_, 0.0);
             sentry.register_output("/chassis/imu/sample", chassis_imu_sample_);
-            // ValueBroadcaster can forward these individual components for static bias calibration.
-            for (size_t i = 0; i < 3; ++i) {
-                const char axis = "xyz"[i];
-                sentry.register_output(
-                    std::string{"/chassis/imu/accel_"} + axis, accel_outputs_[i], kNaN);
-                sentry.register_output(
-                    std::string{"/chassis/imu/gyro_"} + axis, gyro_outputs_[i], kNaN);
-            }
 
             referee_serial_->read = [this](std::byte* buffer, size_t size) {
                 return referee_ring_buffer_receive_.pop_front_n(
@@ -440,11 +430,6 @@ private:
             {
                 const auto guard = std::scoped_lock{feedback_mutex_};
                 *chassis_imu_sample_ = feedback_;
-            }
-            const auto& sample = *chassis_imu_sample_;
-            for (int i = 0; i < 3; ++i) {
-                *accel_outputs_[i] = sample.accel_valid ? sample.accel_body[i] : kNaN;
-                *gyro_outputs_[i] = sample.gyro_valid ? sample.gyro_body[i] : kNaN;
             }
             tf_->set_state<BaseLink, LeftFrontWheelLink>(chassis_wheel_motors_[0].angle());
             tf_->set_state<BaseLink, LeftBackWheelLink>(chassis_wheel_motors_[1].angle());
@@ -587,7 +572,6 @@ private:
         OutputInterface<double> chassis_yaw_velocity_imu_;
         OutputInterface<double> chassis_pitch_imu_;
         OutputInterface<rmcs_msgs::ChassisImuSample> chassis_imu_sample_;
-        std::array<OutputInterface<double>, 3> accel_outputs_, gyro_outputs_;
         std::mutex feedback_mutex_;
         rmcs_msgs::ChassisImuSample feedback_;
 
