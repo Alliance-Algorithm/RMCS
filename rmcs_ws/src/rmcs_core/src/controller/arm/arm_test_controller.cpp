@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@ public:
 
         register_output("/arm/enable_flag", enabled_, false);
         register_output("/arm/gripper/motor/control_torque", gripper_control_torque_, NAN);
+        register_input("urdf_loaded", is_loaded_);
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/switch/right", switch_right_);
 
@@ -54,18 +56,46 @@ public:
     }
 
     void update() override {
-        // Enable only when both switches are up; any other combination cuts the control.
+        // Enable only when both switches are up after seeing a disarmed state, with URDF loaded
+        // and all joint feedback finite; any other combination cuts control and tracks theta.
         const auto left = *switch_left_;
         const auto right = *switch_right_;
-        *enabled_ = left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::UP;
+        const bool switches_up =
+            (left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::UP);
+        if (!switches_up)
+            disarmed_seen_ = true;
+
+        bool all_theta_finite = true;
+        for (int64_t i = 0; i < num_axis_; ++i) {
+            if (!std::isfinite(*theta_[i])) {
+                all_theta_finite = false;
+                break;
+            }
+        }
+
+        *enabled_ = switches_up && disarmed_seen_ && *is_loaded_ && all_theta_finite;
         *gripper_control_torque_ = NAN;
 
         if (!*enabled_) {
             for (int64_t i = 0; i < num_axis_; ++i)
                 *target_[i] = *theta_[i];
             pending_joint_.store(-1, std::memory_order_relaxed);
+            last_enabled_ = false;
             return;
         }
+
+        if (!last_enabled_) {
+            char buf[256];
+            int pos = std::snprintf(buf, sizeof(buf), "Enable latched target_theta(rad):");
+            for (int64_t i = 0; i < num_axis_ && pos > 0 && pos < static_cast<int>(sizeof(buf));
+                 ++i) {
+                pos += std::snprintf(
+                    buf + pos, sizeof(buf) - static_cast<std::size_t>(pos), " j%lld=%+.3f",
+                    static_cast<long long>(i + 1), *target_[i]);
+            }
+            RCLCPP_INFO(get_logger(), "%s", buf);
+        }
+        last_enabled_ = true;
 
         const int64_t idx = pending_joint_.exchange(-1, std::memory_order_acquire);
         if (idx >= 0 && idx < num_axis_ && std::isfinite(*target_[idx])) {
@@ -84,6 +114,9 @@ private:
     rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr step_sub_;
     OutputInterface<bool> enabled_;
     OutputInterface<double> gripper_control_torque_;
+    InputInterface<bool> is_loaded_;
+    bool disarmed_seen_ = false;
+    bool last_enabled_ = false;
     InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     std::vector<InputInterface<double>> theta_;

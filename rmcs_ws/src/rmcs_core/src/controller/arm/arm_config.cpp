@@ -66,18 +66,28 @@ public:
         }
         static int count{0};
         if (++count >= 9) {
-            sensor_msgs::msg::JointState msg;
-            msg.header.stamp    = this->now();
-            msg.header.frame_id = "base_link";
-            msg.name            = joint_names_;
-            msg.position.resize(num_axis_);
-            msg.velocity.resize(num_axis_);
-            for (int64_t i = 0; i < num_axis_; ++i) {
-                msg.position[i] = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
-                msg.velocity[i] = *joint_motor_velocity[i];
-            }
-            joint_states_pub->publish(msg);
             count = 0;
+            bool all_finite = true;
+            for (int64_t i = 0; i < num_axis_; ++i) {
+                const double pos = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+                if (!std::isfinite(pos) || !std::isfinite(*joint_motor_velocity[i])) {
+                    all_finite = false;
+                    break;
+                }
+            }
+            if (all_finite) {
+                sensor_msgs::msg::JointState msg;
+                msg.header.stamp    = this->now();
+                msg.header.frame_id = "base_link";
+                msg.name            = joint_names_;
+                msg.position.resize(num_axis_);
+                msg.velocity.resize(num_axis_);
+                for (int64_t i = 0; i < num_axis_; ++i) {
+                    msg.position[i] = (i == 1) ? *joint_encode_angle : *joint_motor_angle[i];
+                    msg.velocity[i] = *joint_motor_velocity[i];
+                }
+                joint_states_pub->publish(msg);
+            }
         }
     }
 

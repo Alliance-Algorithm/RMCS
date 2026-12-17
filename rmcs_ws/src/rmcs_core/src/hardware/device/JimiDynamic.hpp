@@ -52,9 +52,9 @@ class JimiDynamic {
 public:
     JimiDynamic(
         Component& status_component, Component& command_component, const std::string& name_prefix) {
-        status_component.register_output(name_prefix + "/angle", angle_, 0.0);
-        status_component.register_output(name_prefix + "/velocity", velocity_, 0.0);
-        status_component.register_output(name_prefix + "/torque", torque_, 0.0);
+        status_component.register_output(name_prefix + "/angle", angle_, NAN);
+        status_component.register_output(name_prefix + "/velocity", velocity_, NAN);
+        status_component.register_output(name_prefix + "/torque", torque_, NAN);
 
         status_component.register_output(name_prefix + "/motor", motor_, this);
 
@@ -99,14 +99,33 @@ public:
         if (can_result.size() != sizeof(CanPacket8)) [[unlikely]]
             return;
         can_result_.store(CanPacket8{can_result}, std::memory_order::relaxed);
+        feedback_received_.store(true, std::memory_order::release);
     }
 
     void update() {
+        if (!feedback_received_.load(std::memory_order::acquire)) {
+            *angle_ = NAN;
+            *velocity_ = NAN;
+            *torque_ = NAN;
+            return;
+        }
         uint8_t rx_buff[8];
         auto packet = can_result_.load(std::memory_order_relaxed);
         std::memcpy(rx_buff, packet.as_bytes().data(), sizeof(rx_buff));
         id = rx_buff[0] & 0x0F;
         state = rx_buff[0] >> 4;
+        if (state == 0x0F) {
+            if (!valid_feedback_received_) {
+                *angle_ = NAN;
+                *velocity_ = NAN;
+                *torque_ = NAN;
+            } else {
+                *velocity_ = 0.0;
+                *torque_ = 0.0;
+            }
+            return;
+        }
+        valid_feedback_received_ = true;
         uint16_t p_int = (rx_buff[1] << 8) | rx_buff[2];
         uint16_t v_int = (rx_buff[3] << 4) | (rx_buff[4] >> 4);
         uint16_t t_int = ((rx_buff[4] & 0xF) << 8) | rx_buff[5];
@@ -167,7 +186,8 @@ public:
     CanPacket8 generate_mit_command(
         double position, double velocity, double kp, double kd, double torque) {
         uint64_t result = 0;
-        if (!std::isfinite(position) || !std::isfinite(velocity) || !std::isfinite(kp)
+        if (!valid_feedback_received_ || state == 0x0F || !std::isfinite(*angle_)
+            || !std::isfinite(position) || !std::isfinite(velocity) || !std::isfinite(kp)
             || !std::isfinite(kd) || !std::isfinite(torque)) {
             constexpr uint16_t v_zero = 0x7FF;
             const uint16_t p_int = static_cast<uint16_t>(raw_angle_);
@@ -264,6 +284,7 @@ public:
     double get_torque() { return *torque_; }
     double get_control_torque() const { return *control_torque_; }
     double get_state() const { return state; }
+    bool has_feedback() const { return feedback_received_.load(std::memory_order_acquire); }
     double get_T_coil() const { return T_coil; }
     double get_T_mos() const { return T_mos; }
 
@@ -280,6 +301,8 @@ public:
 
 private:
     std::atomic<CanPacket8> can_result_{CanPacket8{uint64_t{0}}};
+    std::atomic<bool> feedback_received_{false};
+    bool valid_feedback_received_ = false;
 
     double position_to_motor_angle(double position) const {
         double zero_angle = encoder_zero_point_ * raw_angle_to_angle_coefficient_ - PMAX;
