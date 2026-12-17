@@ -105,6 +105,28 @@ chassis_controller:
     alignment_angle_tolerance: 0.2
     alignment_velocity_tolerance: 0.2
 
+omni_wheel_controller:
+  ros__parameters:
+    slip_observer:
+      enabled: true
+      # 2026-12-17 静置标定及正常行驶回放。尚未验证实际打滑时的闭环效果。
+      observation_only: false
+      imu_position: [0.023, 0.235, 0.0]  # 底盘中心指向 IMU，车体系，m
+      gyro_bias: [-0.002835, -0.000842, -0.003794]  # rad/s
+      accel_bias: [0.082409, 0.177219, 0.087457]    # 水平静置单姿态估计，m/s²
+      window_ms: 50.0
+      gyro_filter_cutoff: 40.0       # 对角轮残差低通截止频率，Hz
+      accel_filter_cutoff: 30.0      # 速度增量残差低通截止频率，Hz
+      rotation_slip_enter: 0.35      # 对角轮平均轮面滑移速度，m/s
+      rotation_slip_exit: 0.15
+      translation_slip_enter: 0.35   # 窗口内的平移滑移速度变化量，m/s
+      translation_slip_exit: 0.12
+      confirm_time_ms: 45.0
+      recovery_time_ms: 100.0
+      min_traction_ratio: 0.6
+      decrease_rate: 8.0             # 每秒
+      recovery_rate: 1.5
+
 sentry_chassis_align:
   ros__parameters:
     err: 0.15
@@ -117,6 +139,10 @@ value_broadcaster:
     forward_list:
       - /gimbal/bottom_yaw/angle
       - /gimbal/pitch/angle
+      - /chassis/slip/diagonal_13
+      - /chassis/slip/diagonal_24
+      - /chassis/slip/translation_x
+      - /chassis/slip/translation_y
       
 
 

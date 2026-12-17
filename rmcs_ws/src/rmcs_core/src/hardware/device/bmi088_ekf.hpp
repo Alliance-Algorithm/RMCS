@@ -30,7 +30,9 @@ public:
     Bmi088Ekf()
         : Bmi088Ekf(Config{}) {}
 
-    void push_accelerometer_sample(
+    // Return the measured body-frame specific force (m/s^2) even when the attitude
+    // filter rejects a dynamic sample as a gravity observation.
+    Eigen::Vector3d push_accelerometer_sample(
         std::int16_t x, std::int16_t y, std::int16_t z, TimePoint sample_time) {
         const Eigen::Vector3d accel_g =
             config_.body_to_sensor.transpose() * convert_accelerometer(x, y, z);
@@ -46,16 +48,12 @@ public:
                 const auto guard = std::scoped_lock{mutex_};
                 initialized_ = true;
             }
-            return;
+        } else if (
+            sample_time >= ekf_state_time_
+            && (!pending_accel_sample_ || sample_time >= pending_accel_sample_->sample_time)) {
+            pending_accel_sample_ = {accel_g, sample_time};
         }
-
-        if (sample_time < ekf_state_time_)
-            return;
-
-        if (pending_accel_sample_ && sample_time < pending_accel_sample_->sample_time)
-            return;
-
-        pending_accel_sample_ = {accel_g, sample_time};
+        return accel_g * 9.81;
     }
 
     std::optional<Snapshot> try_update_with_gyroscope_sample(
