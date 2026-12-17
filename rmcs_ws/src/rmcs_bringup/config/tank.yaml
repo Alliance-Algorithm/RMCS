@@ -6,6 +6,9 @@ rmcs_bringup:
   # 理论上可以修改启动脚本直接从上面的 arm_type 决定轴数，但是有点复杂所以就这样吧（
   ros__parameters:
     num_axis: 7
+    # 0 = all joints, 1..7 = only tune this joint
+    # available for both common pid and mit pd controller
+    pid_active_joint: 2
 
 rmcs_executor:
   ros__parameters:
@@ -30,8 +33,8 @@ tank:
     gripper_zero_point: 11398
 
     # 切换到 MIT 模式后需在此调整 PID 参数
-    joint3_mit_kp: 0.0
-    joint3_mit_kd: 0.0
+    joint3_mit_kp: 65.0
+    joint3_mit_kd: 5.0
     joint4_mit_kp: 80.0
     joint4_mit_kd: 3.5
 
@@ -39,8 +42,7 @@ arm_solver:
   ros__parameters:
     # [friction, gravity_kdl, pid]
     controller_list: [gravity_kdl, friction, pid]
-    pid_active_joint: 4 # 0 = all joints, 1..7 = only tune this joint
-    friction_speed_threshold: [0.6, 0.2, 0.5, 0.4, 2.0, 2.0, 0.6]
+    friction_speed_threshold: [0.6, 0.3, 0.5, 0.4, 2.0, 2.0, 0.6]
 
     joint_1_angle_kp: 0.0
     joint_1_angle_ki: 0.0
@@ -53,17 +55,18 @@ arm_solver:
     joint_1_vel_output_min: -5.0
     joint_1_vel_output_max: 5.0
 
-    joint_2_angle_kp: 0.0
+    joint_2_angle_kp: 12.0
     joint_2_angle_ki: 0.0
-    joint_2_angle_kd: 0.0
-    joint_2_angle_output_min: -2.0
-    joint_2_angle_output_max: 2.0
-    joint_2_vel_kp: 0.0
+    joint_2_angle_kd: 0.3
+    joint_2_angle_output_min: -2.5
+    joint_2_angle_output_max: 2.5
+    joint_2_vel_kp: 18.0
     joint_2_vel_ki: 0.0
     joint_2_vel_kd: 0.0
-    joint_2_vel_output_min: -15.0
-    joint_2_vel_output_max: 15.0
+    joint_2_vel_output_min: -25.0
+    joint_2_vel_output_max: 25.0
 
+    # 切换到 MIT 模式后此处 PID 不生效
     joint_3_angle_kp: 0.0
     joint_3_angle_ki: 0.0
     joint_3_angle_kd: 0.0
@@ -86,6 +89,7 @@ arm_solver:
     joint_4_vel_kd: 0.0
     joint_4_vel_output_min: -10.0
     joint_4_vel_output_max: 10.0
+
 
     joint_5_angle_kp: 360.0
     joint_5_angle_ki: 0.0
