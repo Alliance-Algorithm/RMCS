@@ -34,7 +34,8 @@ public:
         node::param("default_command_height", nominal_height_);
         node::param("height_rate", height_rate_);
         node::param("following_velocity_kp", following_velocity_controller_.kp);
-        following_velocity_controller_.ki = following_velocity_controller_.kd = 0.;
+        following_velocity_controller_.ki = 0.;
+        node::param_or("following_velocity_kd", following_velocity_controller_.kd, 0.);
         following_velocity_controller_.output_min = -yaw_rate_max_;
         following_velocity_controller_.output_max = yaw_rate_max_;
 

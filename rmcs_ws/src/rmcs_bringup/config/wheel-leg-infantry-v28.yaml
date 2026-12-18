@@ -44,16 +44,17 @@ wheel_leg:
 
 wheel_leg_chassis_controller:
   ros__parameters:
-    vx_max: 1.2 # Conservative mid-training cap (u=8500 is in Phase 3, 1.5 m/s)
-    spin_yaw_rate: 4.0 # ~38 rpm, matching u=8500 spin ramp progress
+    vx_max: 2.5 # Verified stable up to 2.7 m/s in MuJoCo +5 ms (max_tilt=6.5 deg at 2.5 m/s)
+    spin_yaw_rate: 9.42477796076938 # 90 rpm (verified stable at +/-91-100 rpm in MuJoCo +5 ms)
     yaw_stick_rate: 3.141592653589793
-    yaw_rate_max: 4.0
-    following_velocity_kp: 15.0
+    yaw_rate_max: 5.0
+    following_velocity_kp: 6.0
+    following_velocity_kd: 0.0
     deadzone: 0.05
     command_height_min: 0.23
     command_height_max: 0.42
     default_command_height: 0.305
-    height_rate: 0.3
+    height_rate: 0.4
 
 wheel_leg_observation:
   ros__parameters:
@@ -67,7 +68,7 @@ rl_bridge:
   ros__parameters:
     rl_base: /wheel_leg/rl
     # ONNX converts the bridge's oldest-first history once.
-    rl_model_path: models/wheel_leg/V28_mid_8500.onnx
+    rl_model_path: models/wheel_leg/V28_mid_17000.onnx
     policy_rate: 50.0
     history_length: 5
     max_action_age: 0.06
@@ -79,8 +80,8 @@ rl_bridge:
       rmcs_history_order: "oldest_first"
       training_history_order: "newest_first"
       rmcs_training_profile: "foundation-jump-v28"
-      wheelbipe_deployment_contract_sha256: "1237a7dbdfd27b0e2ed43d59f4904b3ee93ee5d0a339ef5e9912e0b6585d3aae"
-      rmcs_checkpoint_sha256: "25092bd5f536e53ac60eb63e9a4e859307e5a8c9f17e45b76a133f23071f7731"
+      wheelbipe_deployment_contract_sha256: "21fd9653d18ef8ddb316d5dfc0b1970aa6ce29bbfe13fd559c83acf1a1712167"
+      rmcs_checkpoint_sha256: "c3ff8ade5115f01e2bbb483365aec06694c9b40e52a87a4d56a83ec4c8ba1d73"
       pilot: "true"
       policy_hz: "50"
       rmcs_obs_normalization: "none"
@@ -109,17 +110,25 @@ rl_bridge:
 
 wheel_leg_controller:
   ros__parameters:
-    jump_requests_enabled: false
-    # V28 nominal RL leg PD (jump_pd_schedule 65/2.2, 60/1.8 not yet enabled in RMCS).
+    jump_requests_enabled: true
+    # V28 nominal RL leg PD + dual-gain jump PD schedule (65/2.2, 60/1.8).
     hip_kp: 40.0
     hip_kd: 1.8
     knee_kp: 45.0
     knee_kd: 1.8
+    jump_hip_kp: 65.0
+    jump_hip_kd: 2.2
+    jump_knee_kp: 60.0
+    jump_knee_kd: 1.8
+    jump_pd_ramp_up_s: 0.10
+    jump_pd_ramp_down_s: 0.20
     # Keep proven 60/2.0 recovery PD for 23 kg self-righting; RL takes over at 40/45.
     recovery_use_policy_leg_pd: false
-    jump_apex: 0.46
-    jump_request_duration: 3.7
-    moving_jump_vx_max: 1.0
+    jump_apex: 0.50
+    jump_request_duration: 1.8
+    jump_exit_on_landing: true
+    jump_landing_settle_s: 0.18
+    moving_jump_vx_max: 1.5
     jump_vx_rate: 2.0
 
 gimbal_controller:
