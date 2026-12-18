@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -24,11 +25,23 @@
 namespace rmcs_core::controller::chassis {
 namespace {
 
-// Wheels are always ordered LF, LB, RB, RF. Keep the wheel-only projection independent of the IMU.
-Eigen::Vector3d omni_wheel_odometry(const Eigen::Vector4d& w, double wheel_radius, double span) {
-    return (-std::numbers::sqrt2 * wheel_radius / 4.0)
-         * Eigen::Vector3d{-w[0] - w[1] + w[2] + w[3], w[0] - w[1] - w[2] + w[3], w.sum() / span};
+// All wheel vectors follow this order. Opposite wheels are two indices apart.
+constexpr std::array kWheelNames = {"left_front", "left_back", "right_back", "right_front"};
+constexpr int kWheelCount = kWheelNames.size();
+constexpr double kGravity = 9.81;
+constexpr double kWheelRadius = 0.07;
+constexpr double kChassisRadiusX = 0.2, kChassisRadiusY = 0.2;
+constexpr double kSpan = kChassisRadiusX + kChassisRadiusY;
+
+// Wheel odometry stays independent of the IMU. The third component is yaw rate.
+Eigen::Vector3d calculate_chassis_velocity(const Eigen::Vector4d& wheel_velocities) {
+    const auto& [lf, lb, rb, rf] = wheel_velocities;
+    return (-std::numbers::sqrt2 * kWheelRadius / kWheelCount)
+         * Eigen::Vector3d{-lf - lb + rb + rf, lf - lb - rb + rf, wheel_velocities.sum() / kSpan};
 }
+
+// Unscaled translation terms in the inverse kinematics, before applying the motor sign.
+Eigen::Vector4d project_translation(double x, double y) { return {-x + y, -x - y, x - y, x + y}; }
 
 class SlipObserver {
     using BoardTime = rmcs_msgs::BoardClock::time_point;
@@ -51,137 +64,160 @@ public:
         bool translation_valid = false;
     };
 
-    SlipObserver(const Config& config, double wheel_radius, double span)
-        : config_(config)
-        , wheel_radius_(wheel_radius)
-        , span_(span) {
+    explicit SlipObserver(const Config& config)
+        : config_(config) {
         if (!(config.window_ms >= 10 && config.window_ms <= 200))
             throw std::invalid_argument("Slip observer window must be between 10 and 200 ms");
     }
 
     void reset() {
         window_.clear();
-        filtered_.setZero();
+        filtered_world_slip_.setZero();
         result_ = {};
     }
 
-    Result update(const rmcs_msgs::ChassisImuSample& imu, const Eigen::Vector4d& velocities) {
+    Result update(
+        const rmcs_msgs::ChassisImuSample& imu, const Eigen::Vector4d& wheel_velocities,
+        const Eigen::Vector3d& chassis_velocity) {
         const double offset = seconds(imu.accel_timestamp - imu.gyro_timestamp);
-        if (!imu.gyro_valid || !imu.accel_valid || std::abs(offset) > 0.005
-            || !(std::abs(imu.orientation.squaredNorm() - 1.0) < 0.01)
-            || imu.gyro_body.cwiseAbs().maxCoeff() >= 0.98 * 2000 * std::numbers::pi / 180
-            || imu.accel_body.cwiseAbs().maxCoeff() >= 0.98 * 6 * 9.81) {
+        if (invalid_sample(imu, offset)) {
             reset();
             return result_;
         }
 
-        if (const auto* last = window_.peek_back()) {
-            const auto da = imu.accel_timestamp - last->stamp;
-            const auto dg = imu.gyro_timestamp - last_gyro_;
-            if (da < da.zero() || dg < dg.zero() || da > timeout_ || dg > timeout_) {
+        const auto* last = window_.peek_back();
+        result_.dt = 0.0;
+        if (last) {
+            const auto accel_dt = imu.accel_timestamp - last->accel_stamp;
+            const auto gyro_dt = imu.gyro_timestamp - last->gyro_stamp;
+            if (invalid_interval(accel_dt) || invalid_interval(gyro_dt)) {
                 reset();
                 return result_;
             }
-            if (da == da.zero() || dg == dg.zero()) {
-                result_.dt = 0.0;
+            // A repeated sample must not advance the traction timers.
+            if (accel_dt == accel_dt.zero() || gyro_dt == gyro_dt.zero())
                 return result_;
-            }
+            result_.dt = seconds(accel_dt);
         }
 
-        last_gyro_ = imu.gyro_timestamp;
-        const Eigen::Vector4d& w = velocities;
-
-        const auto* last = window_.peek_back();
-        const double dt = last ? seconds(imu.accel_timestamp - last->stamp) : 0.0;
         const Eigen::Vector3d gyro = imu.gyro_body - config_.gyro_bias;
-        const Eigen::Vector2d diagonal =
-            (wheel_radius_ / 2.0) * Eigen::Vector2d{w[0] + w[2], w[1] + w[3]}
-            + Eigen::Vector2d::Constant(span_ / std::numbers::sqrt2 * gyro.z());
-        result_.diagonal += gain(dt, config_.gyro_filter_cutoff) * (diagonal - result_.diagonal);
-        result_.gyro_valid = true;
-        result_.dt = dt;
+        update_diagonal(wheel_velocities, gyro.z());
 
-        // Evaluate orientation at the accelerometer timestamp, not the executor tick.
-        Eigen::Quaterniond dq;
-        dq.w() = 1.0;
-        dq.vec() = 0.5 * offset * gyro;
-        const Eigen::Quaterniond q = (imu.orientation * dq).normalized();
+        // Align the gyro attitude to the accelerometer timestamp.
+        Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
+        rotation.vec() = 0.5 * offset * gyro;
+        const Eigen::Quaterniond body_to_world = (imu.orientation * rotation).normalized();
 
-        // Express both measurements at the IMU point in the same inertial frame. This also
-        // compensates tangential and centripetal acceleration without differentiating the gyro.
-        Eigen::Vector3d body_velocity = omni_wheel_odometry(w, wheel_radius_, span_);
-        body_velocity.z() = 0.0;
-        const Eigen::Vector3d velocity = q * (body_velocity + gyro.cross(config_.imu_position));
-        const Eigen::Vector3d accel =
-            q * (imu.accel_body - config_.accel_bias) - 9.81 * Eigen::Vector3d::UnitZ();
-
-        Frame frame{
-            imu.accel_timestamp, velocity.head<2>(), accel.head<2>(), Eigen::Vector2d::Zero()};
+        auto frame = make_frame(imu, chassis_velocity, gyro, body_to_world);
         if (last)
-            frame.integral = last->integral + 0.5 * dt * (last->accel + frame.accel);
+            frame.integral = last->integral + 0.5 * result_.dt * (last->accel + frame.accel);
         if (!window_.push_back(std::move(frame))) {
             reset();
             return result_;
         }
-        update_translation(*window_.peek_back(), q);
+        update_translation(body_to_world);
         return result_;
     }
 
 private:
     struct Frame {
-        BoardTime stamp;
+        BoardTime accel_stamp, gyro_stamp;
         Eigen::Vector2d velocity;
         Eigen::Vector2d accel;
-        Eigen::Vector2d integral;
+        Eigen::Vector2d integral = Eigen::Vector2d::Zero(); // Integrated acceleration, m/s
     };
 
     static double seconds(auto duration) { return std::chrono::duration<double>(duration).count(); }
 
-    static double gain(double dt, double hz) {
+    static bool invalid_sample(const rmcs_msgs::ChassisImuSample& imu, double offset) {
+        // Reject measurements within 2% of either sensor's full scale.
+        constexpr double gyro_limit = 0.98 * 2000 * std::numbers::pi / 180;
+        constexpr double accel_limit = 0.98 * 6 * kGravity;
+        return !imu.gyro_valid || !imu.accel_valid || std::abs(offset) > 0.005
+            || !(std::abs(imu.orientation.squaredNorm() - 1.0) < 0.01)
+            || imu.gyro_body.cwiseAbs().maxCoeff() >= gyro_limit
+            || imu.accel_body.cwiseAbs().maxCoeff() >= accel_limit;
+    }
+
+    static bool invalid_interval(BoardTime::duration dt) {
+        return dt < dt.zero() || dt > std::chrono::milliseconds{10};
+    }
+
+    static double filter_gain(double dt, double hz) {
         return dt == 0.0 ? 1.0 : -std::expm1(-2.0 * std::numbers::pi * hz * dt);
     }
 
-    void update_translation(const Frame& frame, const Eigen::Quaterniond& q) {
-        const auto start = frame.stamp
-                         - std::chrono::duration_cast<BoardTime::duration>(
-                               std::chrono::duration<double, std::milli>{config_.window_ms});
+    void update_diagonal(const Eigen::Vector4d& wheel_velocities, double yaw_rate) {
+        // Averaging opposite wheels cancels translation. Remove the yaw measured by the gyro.
+        const auto& [lf, lb, rb, rf] = wheel_velocities;
+        const Eigen::Vector2d diagonal =
+            (kWheelRadius / 2.0) * Eigen::Vector2d{lf + rb, lb + rf}
+            + Eigen::Vector2d::Constant(kSpan / std::numbers::sqrt2 * yaw_rate);
+        const double gain = filter_gain(result_.dt, config_.gyro_filter_cutoff);
+        result_.diagonal += gain * (diagonal - result_.diagonal);
+        result_.gyro_valid = true;
+    }
+
+    Frame make_frame(
+        const rmcs_msgs::ChassisImuSample& imu, const Eigen::Vector3d& chassis_velocity,
+        const Eigen::Vector3d& gyro, const Eigen::Quaterniond& body_to_world) const {
+        // Compare both measurements at the IMU position in world axes. This accounts for
+        // tangential and centripetal acceleration without differentiating the gyro.
+        const Eigen::Vector3d center_velocity{chassis_velocity.x(), chassis_velocity.y(), 0.0};
+        const Eigen::Vector3d velocity =
+            body_to_world * (center_velocity + gyro.cross(config_.imu_position));
+        const Eigen::Vector3d accel = body_to_world * (imu.accel_body - config_.accel_bias)
+                                    - kGravity * Eigen::Vector3d::UnitZ();
+        return {imu.accel_timestamp, imu.gyro_timestamp, velocity.head<2>(), accel.head<2>()};
+    }
+
+    void update_translation(const Eigen::Quaterniond& body_to_world) {
         auto frames = window_.readable_view();
-        while (frames.size() > 2 && frames[1].stamp <= start) {
+        const auto& current = frames.back();
+        const auto window = std::chrono::duration<double, std::milli>{config_.window_ms};
+        const auto start =
+            current.accel_stamp - std::chrono::duration_cast<BoardTime::duration>(window);
+
+        // Keep the two samples bracketing the start of the observation window.
+        while (frames.size() > 2 && frames[1].accel_stamp <= start) {
             window_.pop_front([](const Frame&) noexcept {});
             frames = window_.readable_view();
         }
-        const auto& a = frames.front();
-        if (a.stamp > start || frames.size() < 2)
+        if (frames.size() < 2 || frames.front().accel_stamp > start)
             return;
-        const auto& b = frames[1];
-        const double fraction = seconds(start - a.stamp) / seconds(b.stamp - a.stamp);
-        const Eigen::Vector2d innovation =
-            (frame.velocity - frame.integral) - (a.velocity - a.integral)
-            - fraction * ((b.velocity - a.velocity) - (b.integral - a.integral));
-        // Filter the residual, so the two sides of the comparison have identical phase delay.
-        const double k =
-            result_.translation_valid ? gain(result_.dt, config_.accel_filter_cutoff) : 1.0;
-        filtered_ += k * (innovation - filtered_);
-        result_.translation =
-            (q.conjugate() * Eigen::Vector3d{filtered_.x(), filtered_.y(), 0.0}).head<2>();
+
+        // Slip changes by the difference between wheel and IMU velocity changes.
+        const auto& before = frames.front();
+        const auto& after = frames[1];
+        const double fraction =
+            seconds(start - before.accel_stamp) / seconds(after.accel_stamp - before.accel_stamp);
+        const Eigen::Vector2d residual_change =
+            (after.velocity - before.velocity) - (after.integral - before.integral);
+        const Eigen::Vector2d slip_change = (current.velocity - current.integral)
+                                          - (before.velocity - before.integral)
+                                          - fraction * residual_change;
+
+        // Filter the difference so wheel and IMU measurements have the same phase delay.
+        const double gain =
+            result_.translation_valid ? filter_gain(result_.dt, config_.accel_filter_cutoff) : 1.0;
+        filtered_world_slip_ += gain * (slip_change - filtered_world_slip_);
+        const Eigen::Vector3d world_slip{filtered_world_slip_.x(), filtered_world_slip_.y(), 0.0};
+        result_.translation = (body_to_world.conjugate() * world_slip).head<2>();
         result_.translation_valid = true;
     }
 
-    static constexpr auto timeout_ = std::chrono::milliseconds{10};
     const Config config_;
-    const double wheel_radius_, span_;
     Result result_;
-    BoardTime last_gyro_{};
-    Eigen::Vector2d filtered_ = Eigen::Vector2d::Zero();
+    Eigen::Vector2d filtered_world_slip_ = Eigen::Vector2d::Zero();
     rmcs_utility::RingBuffer<Frame> window_{256}; // 200 ms at 1 kHz plus interpolation samples
 };
 
 class TractionController {
 public:
     struct Config {
-        double rotation_slip_enter = 0.15;    // Diagonal mean wheel speed error, m/s
+        double rotation_slip_enter = 0.15;        // Diagonal mean wheel speed error, m/s
         double rotation_slip_exit = 0.06;
-        double translation_slip_enter = 0.12; // Change in translation slip over the window, m/s
+        double translation_slip_enter = 0.12;     // Change in translation slip over the window, m/s
         double translation_slip_exit = 0.05;
         double confirm_time_ms = 15.0;
         double recovery_time_ms = 100.0;
@@ -206,133 +242,179 @@ public:
         if (slip.dt <= 0.0)
             return ratio_;
 
-        // Project the short-window innovation onto each driven direction. When the window
-        // is not ready, the gyro alone can distinguish only the two diagonals.
+        // Until the window fills, only the diagonal averages are available.
         const double x = slip.translation_valid ? slip.translation.x() : 0.0;
         const double y = slip.translation_valid ? slip.translation.y() : 0.0;
-        const Eigen::Vector4d projected =
-            Eigen::Vector4d{x - y, x + y, -x + y, -x - y} / std::numbers::sqrt2;
+        const Eigen::Vector4d projected = -project_translation(x, y) / std::numbers::sqrt2;
         const double translation_speed = std::hypot(x, y);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kWheelCount; ++i) {
             const double diagonal = slip.diagonal[i % 2];
-            const double u = diagonal + projected[i];
-            const bool driving_slip = torque[i] * u > 0.0;
-            // A diagonal average and a translation estimate can cancel at the other wheel.
-            const auto exceeds = [&](double rotation, double translation) {
-                return (std::abs(diagonal) > rotation || translation_speed > translation)
-                    && std::abs(u) > std::min(rotation, translation / std::numbers::sqrt2);
+            const double wheel_slip = diagonal + projected[i];
+            const bool driving_slip = torque[i] * wheel_slip > 0.0;
+
+            // Check the combined slip too, since the two contributions can cancel at one wheel.
+            const auto exceeds = [&](double rotation_limit, double translation_limit) {
+                const bool slipping =
+                    std::abs(diagonal) > rotation_limit || translation_speed > translation_limit;
+                const double wheel_limit =
+                    std::min(rotation_limit, translation_limit / std::numbers::sqrt2);
+                return driving_slip && slipping && std::abs(wheel_slip) > wheel_limit;
             };
-            auto& state = states_[i];
-            const bool high = driving_slip
-                           && exceeds(config_.rotation_slip_enter, config_.translation_slip_enter);
-            const bool low = !driving_slip
-                          || !exceeds(config_.rotation_slip_exit, config_.translation_slip_exit);
-            if (!state.slipping) {
-                state.confirm_ms = high ? state.confirm_ms + slip.dt * 1000 : 0.0;
-                if (state.confirm_ms >= config_.confirm_time_ms)
-                    state.slipping = true;
-            }
-            if (low) {
-                state.slipping = false;
-                state.confirm_ms = 0.0;
-                state.stable_ms += slip.dt * 1000;
-            } else {
-                state.stable_ms = 0.0;
-            }
-            if (state.slipping)
-                ratio_[i] = std::max(
-                    config_.min_traction_ratio, ratio_[i] - config_.decrease_rate * slip.dt);
-            else if (state.stable_ms >= config_.recovery_time_ms)
-                ratio_[i] = std::min(1.0, ratio_[i] + config_.recovery_rate * slip.dt);
+            const bool above_enter =
+                exceeds(config_.rotation_slip_enter, config_.translation_slip_enter);
+            const bool below_exit =
+                !exceeds(config_.rotation_slip_exit, config_.translation_slip_exit);
+            update_wheel(i, above_enter, below_exit, slip.dt);
         }
         return ratio_;
     }
 
 private:
-    struct State {
+    struct WheelState {
         double confirm_ms = 0.0;
         double stable_ms = 0.0;
         bool slipping = false;
     };
 
+    void update_wheel(int i, bool above_enter, bool below_exit, double dt) {
+        auto& state = states_[i];
+        const double dt_ms = dt * 1000;
+        if (!state.slipping) {
+            state.confirm_ms = above_enter ? state.confirm_ms + dt_ms : 0.0;
+            state.slipping = state.confirm_ms >= config_.confirm_time_ms;
+        }
+
+        // Between thresholds, keep a confirmed slip active and reset the recovery timer.
+        if (below_exit) {
+            state.slipping = false;
+            state.confirm_ms = 0.0;
+            state.stable_ms += dt_ms;
+        } else {
+            state.stable_ms = 0.0;
+        }
+
+        auto& ratio = ratio_[i];
+        if (state.slipping)
+            ratio = std::max(config_.min_traction_ratio, ratio - config_.decrease_rate * dt);
+        else if (state.stable_ms >= config_.recovery_time_ms)
+            ratio = std::min(1.0, ratio + config_.recovery_rate * dt);
+    }
+
     const Config config_;
-    std::array<State, 4> states_{};
+    std::array<WheelState, kWheelCount> states_{};
     Eigen::Vector4d ratio_ = Eigen::Vector4d::Ones();
 };
 
-// Wheel order is LF, LB, RB, RF. Demand is translation magnitude and signed yaw torque.
-Eigen::Vector4d allocate_wheel_torques(
-    const Eigen::Vector4d& velocities, const Eigen::Vector2d& demand, const Eigen::Vector2d& lambda,
-    const Eigen::Vector4d& pid, const Eigen::Vector4d& limits, double power_limit) {
-    constexpr double k1 = 2.958580e+00, k2 = 3.082190e-03, no_load_power = 2.7;
-    constexpr double epsilon = 1e-8;
+struct ChassisTorque {
+    double translation; // Magnitude along the requested direction
+    double yaw;         // Signed torque common to all wheels
+    Eigen::Vector4d translation_weights;
+};
 
-    // Boost mode can request unlimited power. Keep the QCP finite using the box upper bound.
-    const double losses = k2 * velocities.squaredNorm() - no_load_power;
-    const double power_bound = k1 * limits.squaredNorm() + velocities.cwiseAbs().dot(limits);
-    const double budget = std::min(power_limit - losses, power_bound);
-    auto excess = [&](const Eigen::Vector4d& torque) {
-        return k1 * torque.squaredNorm() + velocities.dot(torque) - budget;
-    };
-    auto feasible = [&](const Eigen::Vector4d& torque) {
-        return torque.allFinite() && (torque.cwiseAbs() - limits).maxCoeff() <= epsilon
-            && excess(torque) <= epsilon;
-    };
+class WheelTorqueAllocator {
+public:
+    WheelTorqueAllocator(
+        const Eigen::Vector4d& velocities, const Eigen::Vector4d& limits, double power_limit)
+        : velocities_(velocities)
+        , limits_(limits) {
+        // Boost mode allows unlimited power. The motor limits give the solver a finite bound.
+        const double losses = k2_ * velocities.squaredNorm() - no_load_power_;
+        const double power_bound = k1_ * limits.squaredNorm() + velocities.cwiseAbs().dot(limits);
+        power_budget_ = std::min(power_limit - losses, power_bound);
+    }
 
-    // Find the largest feasible step along a ray. Scaling the entire PID vector preserves
-    // the wheel-speed correction's null space. This also covers one-dimensional commands.
-    auto along_ray = [&](const Eigen::Vector4d& start, Eigen::Vector4d step) {
+    Eigen::Vector4d allocate(const ChassisTorque& demand, const Eigen::Vector4d& wheel_pid) const {
+        // Scale the whole PID correction to preserve its zero net chassis torque.
+        const auto bias = limit_along_ray(Eigen::Vector4d::Zero(), wheel_pid);
+        const Eigen::Vector4d requested =
+            (demand.translation_weights * demand.translation).array() + demand.yaw;
+        if (feasible(bias + requested))
+            return bias + requested;
+
+        if (demand.translation > 0.0 && demand.yaw != 0.0) {
+            if (auto torque = solve_combined(demand, bias))
+                return *torque;
+        }
+
+        // Single-axis requests and degenerate feasible regions use proportional scaling.
+        const auto fallback = limit_along_ray(bias, requested);
+        return feasible(fallback) ? fallback : Eigen::Vector4d::Zero();
+    }
+
+private:
+    double excess_power(const Eigen::Vector4d& torque) const {
+        return k1_ * torque.squaredNorm() + velocities_.dot(torque) - power_budget_;
+    }
+
+    bool feasible(const Eigen::Vector4d& torque) const {
+        return torque.allFinite() && (torque.cwiseAbs() - limits_).maxCoeff() <= epsilon_
+            && excess_power(torque) <= epsilon_;
+    }
+
+    Eigen::Vector4d limit_along_ray(const Eigen::Vector4d& start, Eigen::Vector4d step) const {
         double scale = 1.0;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kWheelCount; ++i) {
             if (step[i] > 0.0)
-                scale = std::min(scale, (limits[i] - start[i]) / step[i]);
+                scale = std::min(scale, (limits_[i] - start[i]) / step[i]);
             else if (step[i] < 0.0)
-                scale = std::min(scale, (-limits[i] - start[i]) / step[i]);
+                scale = std::min(scale, (-limits_[i] - start[i]) / step[i]);
         }
         step *= std::max(0.0, scale);
-        const double a = k1 * step.squaredNorm();
-        const double b = (velocities + 2 * k1 * start).dot(step);
-        const double c = excess(start);
+
+        // Excess power at start + t * step is a*t² + b*t + c.
+        const double a = k1_ * step.squaredNorm();
+        const double b = (velocities_ + 2 * k1_ * start).dot(step);
+        const double c = excess_power(start);
         if (a > 0.0 && a + b + c > 0.0) {
             // If no root exists, try the minimum-power point and validate the final command.
             const double root = std::sqrt(std::max(0.0, b * b - 4 * a * c));
             const double fraction = b > 0.0 ? -2 * c / (b + root) : (root - b) / (2 * a);
             step *= std::clamp(fraction, 0.0, 1.0);
         }
-        return (start + step).eval();
-    };
-
-    const Eigen::Vector4d bias = along_ray(Eigen::Vector4d::Zero(), pid);
-    const Eigen::Vector4d translation{lambda.x(), lambda.y(), -lambda.x(), -lambda.y()};
-    const Eigen::Vector4d requested = (translation * demand.x()).array() + demand.y();
-    if (feasible(bias + requested))
-        return bias + requested;
-
-    if (demand.x() > 0.0 && demand.y() != 0.0) {
-        const double sign = std::copysign(1.0, demand.y());
-        std::vector<QcpSolver::HalfPlaneConstraint> planes;
-        planes.reserve(9);
-        planes.push_back({0.0, -1.0, 0.0}); // Never reverse the requested yaw.
-        for (int i = 0; i < 4; ++i) {
-            planes.push_back({translation[i], sign, limits[i] - bias[i]});
-            planes.push_back({-translation[i], -sign, limits[i] + bias[i]});
-        }
-        const Eigen::Vector4d gradient = velocities + 2 * k1 * bias;
-        const Eigen::Vector2d result = QcpSolver::solve(
-            {1.0, 1.0}, {demand.x(), std::abs(demand.y())}, planes,
-            {k1 * translation.squaredNorm(), 0.0, 4 * k1, translation.dot(gradient),
-             sign * gradient.sum(), excess(bias)});
-        const Eigen::Vector4d torque =
-            (bias + result.x() * translation).array() + sign * result.y();
-        if (result.allFinite() && result.minCoeff() >= -epsilon
-            && (result - demand.cwiseAbs()).maxCoeff() <= epsilon && feasible(torque))
-            return torque;
+        return start + step;
     }
 
-    // Clipping can collapse the polygon to a line or point. Preserve the requested ratio.
-    const Eigen::Vector4d fallback = along_ray(bias, requested);
-    return feasible(fallback) ? fallback : Eigen::Vector4d::Zero();
-}
+    std::optional<Eigen::Vector4d>
+        solve_combined(const ChassisTorque& demand, const Eigen::Vector4d& bias) const {
+        // Solve for nonnegative translation and yaw magnitudes, preserving the yaw direction.
+        const double yaw_sign = std::copysign(1.0, demand.yaw);
+        const auto& weights = demand.translation_weights;
+        std::vector<QcpSolver::HalfPlaneConstraint> planes;
+        planes.reserve(1 + 2 * kWheelCount);
+        planes.push_back({0.0, -1.0, 0.0});
+        for (int i = 0; i < kWheelCount; ++i) {
+            planes.push_back({weights[i], yaw_sign, limits_[i] - bias[i]});
+            planes.push_back({-weights[i], -yaw_sign, limits_[i] + bias[i]});
+        }
+
+        // Substitute torque = bias + x * weights + y * yaw_sign into the power model.
+        // Opposite wheels have opposite weights, so the xy term vanishes.
+        const Eigen::Vector4d gradient = velocities_ + 2 * k1_ * bias;
+        const QcpSolver::QuadraticConstraint power_constraint{
+            .a = k1_ * weights.squaredNorm(),
+            .b = 0.0,
+            .c = kWheelCount * k1_,
+            .d = weights.dot(gradient),
+            .e = yaw_sign * gradient.sum(),
+            .f = excess_power(bias),
+        };
+        const Eigen::Vector2d maximum{demand.translation, std::abs(demand.yaw)};
+        const auto result =
+            QcpSolver::solve({1.0, 1.0}, {maximum.x(), maximum.y()}, planes, power_constraint);
+        Eigen::Vector4d torque = (bias + result.x() * weights).array() + yaw_sign * result.y();
+        if (result.allFinite() && result.minCoeff() >= -epsilon_
+            && (result - maximum).maxCoeff() <= epsilon_ && feasible(torque))
+            return torque;
+        return std::nullopt;
+    }
+
+    static constexpr double k1_ = 2.958580e+00, k2_ = 3.082190e-03, no_load_power_ = 2.7;
+    static constexpr double epsilon_ = 1e-8;
+
+    const Eigen::Vector4d velocities_;
+    const Eigen::Vector4d limits_;
+    double power_budget_;
+};
 
 } // namespace
 
@@ -346,7 +428,7 @@ public:
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
         , slip_enabled_(get_parameter_or("slip_observer.enabled", false))
         , observation_only_(get_parameter_or("slip_observer.observation_only", true))
-        , observer_(observer_config(), wheel_radius_, span_)
+        , observer_(observer_config())
         , traction_(traction_config())
         , translational_velocity_pid_calculator_(10.0, 0.0, 0.0)
         , angular_velocity_pid_calculator_(5.0, 0.0, 0.0)
@@ -354,9 +436,8 @@ public:
         register_input("/chassis/control_velocity", chassis_control_velocity_);
         register_input("/chassis/control_power_limit", power_limit_);
         register_input("/chassis/imu/sample", imu_, false);
-        constexpr std::array names = {"left_front", "left_back", "right_back", "right_front"};
-        for (size_t i = 0; i < wheels_.size(); ++i) {
-            const std::string prefix = std::string{"/chassis/"} + names[i] + "_wheel/";
+        for (int i = 0; i < kWheelCount; ++i) {
+            const std::string prefix = std::string{"/chassis/"} + kWheelNames[i] + "_wheel/";
             auto& wheel = wheels_[i];
             register_input(prefix + "velocity", wheel.velocity);
             register_input(prefix + "torque", wheel.feedback, false);
@@ -369,49 +450,34 @@ public:
     void before_updating() override {
         if (!slip_enabled_)
             return;
-        if (!imu_.ready()
-            || !std::ranges::all_of(wheels_, [](const auto& w) { return w.feedback.ready(); })) {
+        const bool feedback_ready =
+            std::ranges::all_of(wheels_, [](const Wheel& wheel) { return wheel.feedback.ready(); });
+        if (!imu_.ready() || !feedback_ready) {
             RCLCPP_WARN(
                 get_logger(),
                 "Missing chassis IMU or wheel torque feedback. Using fixed traction limits.");
             slip_enabled_ = false;
-        } else {
-            RCLCPP_INFO(
-                get_logger(), "IMU slip observer in %s mode",
-                observation_only_ ? "observation" : "traction control");
         }
     }
 
     void update() override {
-        Eigen::Vector4d velocities, limits;
-        for (int i = 0; i < 4; ++i) {
-            velocities[i] = *wheels_[i].velocity;
-            const auto& limit = wheels_[i].max_torque;
-            limits[i] = limit.ready() ? *limit : *wheels_.front().max_torque;
-        }
         if (std::isnan(chassis_control_velocity_->vector[0])) {
             reset_all_controls();
             return;
         }
 
-        Eigen::Vector4d ratio = Eigen::Vector4d::Ones();
-        if (slip_enabled_) {
-            Eigen::Vector4d feedback;
-            for (int i = 0; i < 4; ++i)
-                feedback[i] = *wheels_[i].feedback;
-            const auto slip = observer_.update(*imu_, velocities);
-            ratio = traction_.update(slip, feedback);
-            if (observation_only_)
-                ratio.setOnes();
-        }
-        limits = limits.cwiseMin(ratio * (friction_coefficient_ * mass_ * g_ * wheel_radius_ / 4));
+        Eigen::Vector4d wheel_velocities;
+        for (int i = 0; i < kWheelCount; ++i)
+            wheel_velocities[i] = *wheels_[i].velocity;
 
-        const auto chassis_velocity = omni_wheel_odometry(velocities, wheel_radius_, span_);
+        const auto chassis_velocity = calculate_chassis_velocity(wheel_velocities);
+        const auto limits = calculate_torque_limits(wheel_velocities, chassis_velocity);
         const auto demand = calculate_chassis_control_torque(chassis_velocity);
-        const auto pid = calculate_wheel_pid_torques(velocities, chassis_velocity);
-        const auto commands = allocate_wheel_torques(
-            velocities, demand.torque, demand.lambda, pid, limits, *power_limit_);
-        for (int i = 0; i < 4; ++i)
+        const auto wheel_pid = calculate_wheel_pid_torques(wheel_velocities, chassis_velocity);
+
+        const WheelTorqueAllocator allocator(wheel_velocities, limits, *power_limit_);
+        const auto commands = allocator.allocate(demand, wheel_pid);
+        for (int i = 0; i < kWheelCount; ++i)
             *wheels_[i].command = commands[i];
     }
 
@@ -421,48 +487,36 @@ private:
         OutputInterface<double> command;
     };
 
-    struct ChassisControlTorque {
-        Eigen::Vector2d torque;
-        Eigen::Vector2d lambda;
-    };
-
-    Eigen::Vector3d vector_parameter(const std::string& name) {
-        const auto v = get_parameter_or(name, std::vector<double>{0., 0., 0.});
-        if (v.size() != 3)
+    Eigen::Vector3d vector_parameter(const std::string& name) const {
+        const auto values = get_parameter_or(name, std::vector<double>{0., 0., 0.});
+        if (values.size() != 3)
             throw std::invalid_argument(name + " requires three components");
-        return {v[0], v[1], v[2]};
+        return {values[0], values[1], values[2]};
     }
 
-    SlipObserver::Config observer_config() {
-        SlipObserver::Config c;
-        c.imu_position = vector_parameter("slip_observer.imu_position");
-        c.gyro_bias = vector_parameter("slip_observer.gyro_bias");
-        c.accel_bias = vector_parameter("slip_observer.accel_bias");
-        c.window_ms = get_parameter_or("slip_observer.window_ms", c.window_ms);
-        c.gyro_filter_cutoff =
-            get_parameter_or("slip_observer.gyro_filter_cutoff", c.gyro_filter_cutoff);
-        c.accel_filter_cutoff =
-            get_parameter_or("slip_observer.accel_filter_cutoff", c.accel_filter_cutoff);
-        return c;
+    SlipObserver::Config observer_config() const {
+        SlipObserver::Config config;
+        config.imu_position = vector_parameter("slip_observer.imu_position");
+        config.gyro_bias = vector_parameter("slip_observer.gyro_bias");
+        config.accel_bias = vector_parameter("slip_observer.accel_bias");
+        get_parameter("slip_observer.window_ms", config.window_ms);
+        get_parameter("slip_observer.gyro_filter_cutoff", config.gyro_filter_cutoff);
+        get_parameter("slip_observer.accel_filter_cutoff", config.accel_filter_cutoff);
+        return config;
     }
 
-    TractionController::Config traction_config() {
-        TractionController::Config c;
-        c.rotation_slip_enter =
-            get_parameter_or("slip_observer.rotation_slip_enter", c.rotation_slip_enter);
-        c.rotation_slip_exit =
-            get_parameter_or("slip_observer.rotation_slip_exit", c.rotation_slip_exit);
-        c.translation_slip_enter =
-            get_parameter_or("slip_observer.translation_slip_enter", c.translation_slip_enter);
-        c.translation_slip_exit =
-            get_parameter_or("slip_observer.translation_slip_exit", c.translation_slip_exit);
-        c.confirm_time_ms = get_parameter_or("slip_observer.confirm_time_ms", c.confirm_time_ms);
-        c.recovery_time_ms = get_parameter_or("slip_observer.recovery_time_ms", c.recovery_time_ms);
-        c.min_traction_ratio =
-            get_parameter_or("slip_observer.min_traction_ratio", c.min_traction_ratio);
-        c.decrease_rate = get_parameter_or("slip_observer.decrease_rate", c.decrease_rate);
-        c.recovery_rate = get_parameter_or("slip_observer.recovery_rate", c.recovery_rate);
-        return c;
+    TractionController::Config traction_config() const {
+        TractionController::Config config;
+        get_parameter("slip_observer.rotation_slip_enter", config.rotation_slip_enter);
+        get_parameter("slip_observer.rotation_slip_exit", config.rotation_slip_exit);
+        get_parameter("slip_observer.translation_slip_enter", config.translation_slip_enter);
+        get_parameter("slip_observer.translation_slip_exit", config.translation_slip_exit);
+        get_parameter("slip_observer.confirm_time_ms", config.confirm_time_ms);
+        get_parameter("slip_observer.recovery_time_ms", config.recovery_time_ms);
+        get_parameter("slip_observer.min_traction_ratio", config.min_traction_ratio);
+        get_parameter("slip_observer.decrease_rate", config.decrease_rate);
+        get_parameter("slip_observer.recovery_rate", config.recovery_rate);
+        return config;
     }
 
     void reset_all_controls() {
@@ -475,51 +529,58 @@ private:
         wheel_velocity_pid_.reset();
     }
 
-    ChassisControlTorque calculate_chassis_control_torque(const Eigen::Vector3d& chassis_velocity) {
-        ChassisControlTorque result;
+    Eigen::Vector4d calculate_torque_limits(
+        const Eigen::Vector4d& wheel_velocities, const Eigen::Vector3d& chassis_velocity) {
+        Eigen::Vector4d motor_limits;
+        for (int i = 0; i < kWheelCount; ++i) {
+            const auto& limit = wheels_[i].max_torque;
+            motor_limits[i] = limit.ready() ? *limit : *wheels_.front().max_torque;
+        }
 
-        Eigen::Vector3d err = chassis_control_velocity_->vector - chassis_velocity;
-        Eigen::Vector2d translational_torque =
-            (-std::numbers::sqrt2 / 4 * wheel_radius_) * mass_
-            * translational_velocity_pid_calculator_.update(err.head<2>());
-        result.torque.x() = translational_torque.norm();
-        result.torque.y() = (-std::numbers::sqrt2 / 4 * wheel_radius_)
-                          * (moment_of_inertia_ / span_)
-                          * angular_velocity_pid_calculator_.update(err[2]);
+        Eigen::Vector4d ratio = Eigen::Vector4d::Ones();
+        if (slip_enabled_) {
+            Eigen::Vector4d feedback;
+            for (int i = 0; i < kWheelCount; ++i)
+                feedback[i] = *wheels_[i].feedback;
+            const auto slip = observer_.update(*imu_, wheel_velocities, chassis_velocity);
+            ratio = traction_.update(slip, feedback);
+            if (observation_only_)
+                ratio.setOnes();
+        }
 
-        Eigen::Vector2d translational_torque_direction;
-        if (result.torque.x() > 0)
-            translational_torque_direction = translational_torque / result.torque.x();
-        else
-            translational_torque_direction = Eigen::Vector2d::UnitX();
-        auto& [x, y] = translational_torque_direction;
-        result.lambda = {-x + y, -x - y};
+        constexpr double friction_limit =
+            friction_coefficient_ * mass_ * kGravity * kWheelRadius / kWheelCount;
+        return motor_limits.cwiseMin(ratio * friction_limit);
+    }
 
-        return result;
+    ChassisTorque calculate_chassis_control_torque(const Eigen::Vector3d& chassis_velocity) {
+        const Eigen::Vector3d error = chassis_control_velocity_->vector - chassis_velocity;
+        constexpr double torque_scale = -std::numbers::sqrt2 / kWheelCount * kWheelRadius;
+        const Eigen::Vector2d translation =
+            torque_scale * mass_ * translational_velocity_pid_calculator_.update(error.head<2>());
+        const double yaw = torque_scale * (moment_of_inertia_ / kSpan)
+                         * angular_velocity_pid_calculator_.update(error.z());
+
+        const double magnitude = translation.norm();
+        Eigen::Vector2d direction = Eigen::Vector2d::UnitX();
+        if (magnitude > 0.0)
+            direction = translation / magnitude;
+        return {magnitude, yaw, project_translation(direction.x(), direction.y())};
     }
 
     Eigen::Vector4d calculate_wheel_pid_torques(
         const Eigen::Vector4d& wheel_velocities, const Eigen::Vector3d& chassis_velocity) {
-        const auto& [x, y, z] = chassis_velocity;
-        Eigen::Vector4d wheel_control_velocity = {
-            -x + y + span_ * z,
-            -x - y + span_ * z,
-            +x - y + span_ * z,
-            +x + y + span_ * z,
-        };
-        wheel_control_velocity *= -1 / (std::numbers::sqrt2 * wheel_radius_);
-        return wheel_velocity_pid_.update(wheel_control_velocity - wheel_velocities);
+        const auto& [x, y, yaw_rate] = chassis_velocity;
+        Eigen::Vector4d expected = project_translation(x, y).array() + kSpan * yaw_rate;
+        expected *= -1 / (std::numbers::sqrt2 * kWheelRadius);
+        return wheel_velocity_pid_.update(expected - wheel_velocities);
     }
 
-    static constexpr double g_ = 9.81;
     static constexpr double mass_ = 22.0;
     static constexpr double moment_of_inertia_ = 4.08;
-    static constexpr double chassis_radius_x_ = 0.2, chassis_radius_y_ = 0.2;
-    static constexpr double span_ = chassis_radius_x_ + chassis_radius_y_;
-    static constexpr double wheel_radius_ = 0.07;
     static constexpr double friction_coefficient_ = 0.6;
 
-    std::array<Wheel, 4> wheels_;
+    std::array<Wheel, kWheelCount> wheels_;
     InputInterface<rmcs_description::BaseLink::DirectionVector> chassis_control_velocity_;
     InputInterface<double> power_limit_;
     InputInterface<rmcs_msgs::ChassisImuSample> imu_;
