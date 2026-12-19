@@ -82,6 +82,8 @@ struct JointReferenceRecoveryConfig {
     double pitch_kp_nm_rad = 8.0;
     double pitch_kd_nm_s_rad = 1.5;
     double wheel_damping_nm_s_rad = 0.2;
+    double wheel_vel_kp_nm_s_rad = 0.0;
+    double wheel_vel_bias_limit_nm = 1.0;
     double prepare_tilt_limit_deg = 55.0;
     double capture_tilt_limit_deg = 85.0;
 };
@@ -103,15 +105,17 @@ struct JointReferenceRecoveryFeedback {
 };
 
 struct RecoveryCaptureLimits {
-    double tilt = std::numbers::pi / 6.;
-    double leg_error = .45;
-    double leg_velocity = 4.;
-    double wheel_velocity = 20.;
-    double gyro = 1.;
-    double upright_gyro = 2.;
-    double upright_tilt = .2;
-    std::array<double, 2> hinge_min{kMechanicalBounds[0][0], kMechanicalBounds[1][0]};
-    std::array<double, 2> hinge_max{0.37826080054777944, 0.37829033092311448};
+    double tilt = 6.5 * std::numbers::pi / 180.0;
+    double leg_error = .35;
+    double leg_velocity = 3.2;
+    double wheel_velocity = 7.0;
+    double gyro = 1.0;
+    double upright_gyro = 1.0;
+    double upright_tilt = 6.0 * std::numbers::pi / 180.0;
+    double min_height = 0.25;
+    std::array<double, 2> hinge_min{
+        kMechanicalBounds[0][0] - 0.11, kMechanicalBounds[1][0] - 0.11};
+    std::array<double, 2> hinge_max{0.90, 0.90};
 };
 
 enum RecoveryCaptureBlocker {
@@ -123,6 +127,7 @@ enum RecoveryCaptureBlocker {
     kCaptureReference = 1 << 5,
     kCaptureHinge = 1 << 6,
     kCaptureSupportingAcceleration = 1 << 7,
+    kCaptureHeight = 1 << 8,
     kCaptureOutwardTilt = 1 << 9,
 };
 
@@ -216,6 +221,7 @@ private:
     };
     static Vector4f paired_delta_(const Vector4f& goal, const Vector4f& reference);
     static Vector4f shape_at_heading_(const Vector4f& shape, const Vector4f& reference);
+    Vector4f fold_anchor_for_(const Vector4f& reference) const;
     bool folded_() const;
     JointGoal update_goal_(const StepContext& step, bool supported);
     ReferenceStep advance_reference_(const StepContext& step, const JointGoal& goal);
@@ -271,6 +277,8 @@ private:
     bool wheel_balance_active_ = false;
     bool push_off_required_ = false;
     bool grounded_start_ = false;
+    bool both_legs_rear_ = false;
+    bool both_legs_front_ = false;
     float continuous_pitch_ = 0.0f, last_pitch_ = 0.0f;
     float orbit_angle_ = 0.0f, plant_pitch_ = 0.0f;
     double initial_release_seconds_ = 0.0;

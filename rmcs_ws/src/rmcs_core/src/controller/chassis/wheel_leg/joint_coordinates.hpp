@@ -14,7 +14,9 @@ using rmcs_description::wheel_leg::kWindingBounds;
 using rmcs_description::wheel_leg::LegBounds;
 using rmcs_description::wheel_leg::LegVector;
 using rmcs_description::wheel_leg::paired_targets;
-inline constexpr LegVector kMotorOffsets{1.6, 3.0282761689183353, -1.6, -3.0283102010168};
+// 2026-12-19 static equilibrium + en==0 stop fit delta [LH, LK, RH, RK]:
+// [-5.19, -2.54, +6.16, +3.61] deg over prior nominal {1.6, 3.0282761689183353, -1.6, -3.0283102010168}.
+inline constexpr LegVector kMotorOffsets{1.50949, 2.98403, -1.49258, -2.96540};
 // Per-side mechanical limits used during recovery and its capture check.
 inline constexpr LegBounds kMechanicalBounds{
     {{-.14089326779459427, 1.4282761689183354}, {-.14084732125908661, 1.4283102010167998}}};
