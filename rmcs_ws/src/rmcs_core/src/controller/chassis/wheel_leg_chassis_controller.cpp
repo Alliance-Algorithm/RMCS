@@ -25,7 +25,13 @@ public:
     WheelLegChassisController()
         : Node{get_component_name(), node::options()} {
         node::param("vx_max", vx_max_);
-        node::param("spin_yaw_rate", spin_yaw_rate_);
+        double spin_yaw_rate_rpm = -1.0;
+        node::param_or("spin_yaw_rate_rpm", spin_yaw_rate_rpm, -1.0);
+        if (spin_yaw_rate_rpm >= 0.0) {
+            spin_yaw_rate_ = spin_yaw_rate_rpm * (2.0 * std::numbers::pi / 60.0);
+        } else {
+            node::param("spin_yaw_rate", spin_yaw_rate_);
+        }
         node::param("yaw_stick_rate", yaw_stick_rate_);
         node::param("yaw_rate_max", yaw_rate_max_);
         node::param("deadzone", deadzone_);

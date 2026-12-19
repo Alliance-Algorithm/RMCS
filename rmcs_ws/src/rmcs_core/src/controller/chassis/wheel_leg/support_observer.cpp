@@ -92,8 +92,12 @@ JointReferenceRecoveryFeedback ClosedChainSupportObserver::observe(
         const auto& table = geometry_[side];
         const int hip = 2 * side;
         const float delta = q_[hip + 1] - q_[hip];
-        const bool in_domain = std::isfinite(delta) && delta >= table.delta_rad.front() - 1e-6f
-                            && delta <= table.delta_rad.back() + 1e-6f;
+        // Tolerate bounded real-robot mechanical flex / zero-offset slightly outside the
+        // nominal lookup table (e.g. V24 [11]/[15]/[18]/[20] reached delta ~ -0.21 rad)
+        // by clamping FK lookup to the endpoint knot instead of dropping height to wheel radius.
+        const bool in_domain = std::isfinite(delta)
+                            && delta >= table.delta_rad.front() - 0.11f
+                            && delta <= table.delta_rad.back() + 0.03f;
         geometry_valid_ &= in_domain;
         const auto found = std::lower_bound(table.delta_rad.begin(), table.delta_rad.end(), delta);
         const auto upper =
@@ -120,10 +124,10 @@ JointReferenceRecoveryFeedback ClosedChainSupportObserver::observe(
         height_valid &= in_domain && std::isfinite(heights_[side]) && heights_[side] > 0.0f;
     }
     const float acceleration_norm = acceleration.cast<float>().norm();
-    // Allow a small roll/asymmetric-leg capture window. These are conditional
-    // wheel-plane heights, not proof that both wheels touch the ground.
+    // Allow a realistic roll/asymmetric-leg capture window (~13.8 deg roll at 0.396 m track).
+    // Earlier 0.045 m rejected upright standing robots at >6.5 deg roll (e.g. V24 [9]).
     plausible_ = height_valid && heights_.minCoeff() > 0.12f
-              && std::abs(heights_[0] - heights_[1]) < 0.045f && acceleration_norm > 6.0f
+              && std::abs(heights_[0] - heights_[1]) < 0.095f && acceleration_norm > 6.0f
               && acceleration_norm < 16.0f && omega.norm() < 8.0f;
     const Eigen::Vector2f velocity = dq.tail<2>().cast<float>();
     const Eigen::Vector2f wheel_acceleration = (velocity - previous_velocity_) / dt;

@@ -2,6 +2,7 @@
 
 #include "control_data/body_geometry.hpp"
 #include "control_data/recovery_geometry.hpp"
+#include "jump.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@ namespace rmcs_core::controller::chassis::wheel_leg {
 namespace {
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kTau = 2.0f * kPi;
+constexpr float kVerticalHeadingLimit = 0.55f;
 constexpr float kPushOffClearance = 0.03f;
 // Reserve margin between the conditional wheel plane and the real support surface.
 constexpr float kCaptureClearance = 0.025f;
@@ -37,18 +39,14 @@ JointReferenceRecoveryConfig
         -0.14375041390283763, -0.22623551337777834, 0.14374835281990206, 0.22619916469284207};
     config.thrust = Eigen::Vector4d{
         -0.74951799031281752, 0.37956728120704325, 0.74951877198684191, -0.37959303715815201};
+    // Nominal standing posture (~0.30 m, delta=0.557 rad) matching V28 RL reference.
+    // Avoids adding static weight/leg_kp sag compensation that previously overshot to ~0.41 m.
     config.support = Eigen::Vector4d{
-        -0.40505537676965336, 0.057993679319272018, 0.40505537676965336, -0.058022700299903765};
+        -0.42, 0.13722330866417465, 0.42, -0.13721605817245947};
     for (int hip : {0, 2})
         config.insertion_fold.segment<2>(hip).array() +=
             config.fold.segment<2>(hip).mean() - config.insertion_fold.segment<2>(hip).mean();
     config.nominal = config.fold;
-    const std::array<double, 4> support{
-        config.support[0], config.support[1], config.support[2], config.support[3]};
-    const auto weight = recovery_v202::support_compensation(
-        support, {0, -0.0045574624965667261, -0.99998961471386916});
-    for (int i = 0; i < 4; ++i)
-        config.support[i] += weight[i] / config.leg_kp[i];
     config.dt = .005;
     config.blend_seconds = 0.;
     config.dynamic_takeover = true;
@@ -56,13 +54,21 @@ JointReferenceRecoveryConfig
     config.overturn_stall_seconds = 1.5;
     config.release_motion_on_takeover = true;
     config.dynamic_capture_height_min = .20;
-    config.dynamic_capture_height_max = .29;
-    config.prepare_speed_rad_s = 4.;
-    config.insert_speed_rad_s = 4.;
-    config.push_speed_rad_s = 4.;
-    config.orbit_speed_rad_s = 4.;
-    config.capture_speed_rad_s = 4.;
-    config.side_speed_rad_s = 4.;
+    config.dynamic_capture_height_max = .34;
+    config.prepare_speed_rad_s = 3.5;
+    config.insert_speed_rad_s = 1.4;
+    config.push_speed_rad_s = 2.4;
+    config.orbit_speed_rad_s = 3.5;
+    config.capture_speed_rad_s = 3.5;
+    config.side_speed_rad_s = 3.5;
+    config.pitch_kp_nm_rad = 10.0;
+    config.pitch_kd_nm_s_rad = 2.4;
+    // Near-zero wheel damping avoids destabilizing the saturated vel_bias region.
+    config.wheel_damping_nm_s_rad = 0.001;
+    // Bounded velocity braking bias [Nm / (rad/s)] capped at +/-0.8 Nm so pitch PD
+    // avoids +/-4.5 Nm bang-bang limit cycles during CAPTURE on hardware.
+    config.wheel_vel_kp_nm_s_rad = 0.06;
+    config.wheel_vel_bias_limit_nm = 0.8;
     return config;
 }
 
@@ -93,13 +99,14 @@ int recovery_capture_blockers(
     for (int side = 0; side < 2; ++side) {
         const int hip = 2 * side;
         const double relative = (side == 0 ? 1. : -1.) * (feedback.q[hip + 1] - feedback.q[hip]);
-        if (relative < kMechanicalBounds[side][0] || relative > kMechanicalBounds[side][1]
-            || relative < limits.hinge_min[side] || relative > limits.hinge_max[side])
+        if (relative < limits.hinge_min[side] || relative > limits.hinge_max[side])
             blockers |= kCaptureHinge;
     }
+    if (feedback.estimated_height < limits.min_height)
+        blockers |= kCaptureHeight;
     if (acceleration.dot(-g) < 6.)
         blockers |= kCaptureSupportingAcceleration;
-    if (-g.z() < std::cos(std::numbers::pi / 6.)
+    if (-g.z() < std::cos(18.0 * std::numbers::pi / 180.0)
         && g.x() * feedback.gyro.y() - g.y() * feedback.gyro.x() > .05 * std::hypot(g.x(), g.y()))
         blockers |= kCaptureOutwardTilt;
     return blockers;
@@ -149,6 +156,9 @@ JointReferenceRecoveryController::JointReferenceRecoveryController(
         || config.dynamic_capture_height_min < 0.20
         || config.dynamic_capture_height_min > config.handover_height_min
         || config.dynamic_capture_height_min >= config.dynamic_capture_height_max
+        || config.pitch_kp_nm_rad <= 0.0 || !std::isfinite(config.wheel_vel_kp_nm_s_rad)
+        || config.wheel_vel_kp_nm_s_rad < 0.0 || !std::isfinite(config.wheel_vel_bias_limit_nm)
+        || config.wheel_vel_bias_limit_nm < 0.0
         || config.dynamic_capture_height_max > config.handover_height_max
         || config.stable_seconds < 1.0 || config.max_script_seconds > 8.0
         || !positive_finite(config.overturn_stall_seconds) || config.max_direction_reversals < 0
@@ -209,6 +219,7 @@ void JointReferenceRecoveryController::reset_fsm_(const Vector6f& q, bool active
     pitch_initialized_ = wheel_balance_active_ = false;
     push_off_required_ = false;
     grounded_start_ = false;
+    both_legs_rear_ = both_legs_front_ = false;
     orbit_start_.setZero();
     thrust_anchor_.setZero();
     fold_anchor_.setZero();
@@ -261,13 +272,27 @@ JointReferenceRecoveryController::Vector4f JointReferenceRecoveryController::sha
     return result;
 }
 
+JointReferenceRecoveryController::Vector4f
+    JointReferenceRecoveryController::fold_anchor_for_(const Vector4f& reference) const {
+    Vector4f anchor = shape_at_heading_(config_.insertion_fold.cast<float>(), reference);
+    const Vector4f axes = config_.root_axis_signs.cast<float>();
+    for (int hip : {0, 2}) {
+        // phys_heading < -0.70 rad means wheels are stretched forward (+X) of the hip.
+        // Tucking slightly toward vertical (+axes[hip]) avoids wedging the thigh on the floor.
+        const float phys_heading = reference.segment<2>(hip).mean() * axes[hip];
+        if (phys_heading < -0.70f)
+            anchor.segment<2>(hip).array() += 0.60f * axes[hip];
+    }
+    return anchor;
+}
+
 bool JointReferenceRecoveryController::folded_() const {
     for (int hip : {0, 2}) {
         const float delta = continuous_q_[hip + 1] - continuous_q_[hip];
         const double folded_delta = config_.insertion_fold[hip + 1] - config_.insertion_fold[hip];
         // Bound measured relative-drive error, not just each drive's tracking
         // error: spring deflection must not turn the insertion into a long-leg sweep.
-        if (std::abs(delta - folded_delta) > 0.24)
+        if (std::abs(delta - folded_delta) > 0.36)
             return false;
     }
     return true;
@@ -292,11 +317,12 @@ void JointReferenceRecoveryController::fail_(int code) {
 void JointReferenceRecoveryController::start_upright_(bool grounded) {
     route_ = JointReferenceRecoveryRoute::kUpright;
     grounded_start_ = grounded;
+    both_legs_rear_ = both_legs_front_ = false;
     push_off_required_ = grounded;
     orbit_angle_ = 0.0f;
     unsupported_ticks_ = 0;
     durations_.unsupported = 0.0;
-    fold_anchor_ = shape_at_heading_(config_.insertion_fold.cast<float>(), continuous_q_.head<4>());
+    fold_anchor_ = fold_anchor_for_(continuous_q_.head<4>());
     enter_(grounded ? JointReferenceRecoveryPhase::kFold : JointReferenceRecoveryPhase::kCapture);
 }
 
@@ -492,9 +518,14 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
                               || route_ == JointReferenceRecoveryRoute::kPlant)
                           && height < body_geometry::support_depth(gravity) + kPushOffClearance;
         grounded_start_ = push_off_required_;
-        if (push_off_required_)
-            fold_anchor_ =
-                shape_at_heading_(config_.insertion_fold.cast<float>(), continuous_q_.head<4>());
+        if (push_off_required_) {
+            const Vector4f axes = config_.root_axis_signs.cast<float>();
+            const float lh = wrapped(continuous_q_.head<2>().mean() * axes[0]);
+            const float rh = wrapped(continuous_q_.segment<2>(2).mean() * axes[2]);
+            both_legs_rear_ = lh > kVerticalHeadingLimit && rh > kVerticalHeadingLimit;
+            both_legs_front_ = lh < -kVerticalHeadingLimit && rh < -kVerticalHeadingLimit;
+            fold_anchor_ = fold_anchor_for_(continuous_q_.head<4>());
+        }
         if (route_ == JointReferenceRecoveryRoute::kSide) {
             side_lower_leg_ = gravity.y() >= 0.0f ? 0 : 1;
             side_direction_.setZero();
@@ -623,6 +654,7 @@ void JointReferenceRecoveryController::update_overturn_(const StepContext& step,
 
 JointReferenceRecoveryController::JointGoal
     JointReferenceRecoveryController::update_goal_(const StepContext& step, bool supported) {
+    (void)supported;
     const auto phase = step.phase;
     const auto& gravity = step.gravity;
     const float tilt = step.tilt;
@@ -649,14 +681,10 @@ JointReferenceRecoveryController::JointGoal
             }
         }
     }
-    if ((preparing || capturing || blending) && (supported || (grounded_start_ && capturing))
-        && tilt < radians(85.0)) {
-        const float extension = grounded_start_
-                                  ? std::clamp((tilt - radians(30.0)) / radians(25.0), 0.0f, 1.0f)
-                                  : std::clamp((tilt - radians(12.0)) / radians(43.0), 0.0f, 1.0f);
-        goal = config_.nominal.cast<float>()
-             + extension * (config_.support - config_.nominal).cast<float>()
-             - pitch * axes.cwiseInverse();
+    if ((preparing || capturing || blending) && tilt < radians(85.0)) {
+        // Extend smoothly to nominal standing height with damped leg pitch coupling (-0.25)
+        // to avoid whipping the legs against the +/-4.5 Nm wheel motor in a 2 Hz limit cycle.
+        goal = config_.support.cast<float>() - 0.25f * pitch * axes.cwiseInverse();
     }
     if (planting) {
         goal =
@@ -753,6 +781,11 @@ void JointReferenceRecoveryController::update_transitions_(
     const bool preparing = phase == JointReferenceRecoveryPhase::kPrepare;
     const bool capturing = phase == JointReferenceRecoveryPhase::kCapture;
     const bool blending = phase == JointReferenceRecoveryPhase::kBlend;
+    // Left-right physical heading separation prevents premature THRUST/CAPTURE during split-leg starts.
+    const Vector4f axes = config_.root_axis_signs.cast<float>();
+    const float left_heading = continuous_q_.head<2>().mean() * axes[0];
+    const float right_heading = continuous_q_.segment<2>(2).mean() * axes[2];
+    const float leg_split = std::abs(wrapped(left_heading - right_heading));
     // Start wheel-assisted capture before the planting arc carries a supported
     // leg pose past the actor's entry window. Keep this transition for one tick.
     const bool plant_capture =
@@ -760,18 +793,30 @@ void JointReferenceRecoveryController::update_transitions_(
         && (route_ == JointReferenceRecoveryRoute::kPlant
             || (push_off_required_ && route_ == JointReferenceRecoveryRoute::kUpright))
         && (folding || planting) && (!push_off_required_ || !folding)
-        && (!push_off_required_ || remaining < 0.15f) && feedback.support && height > 0.22f
-        && tilt < radians(40.0) && gyro.norm() < 8.0f;
-    if (plant_capture) {
+        && leg_split < 0.30f
+        && (!push_off_required_ || (remaining < 0.15f && measured_error < 0.25f))
+        && feedback.support && height > 0.22f && tilt < radians(40.0) && gyro.norm() < 8.0f;
+    // Escape squatted-upright deadlock (e.g. V24 [18]): when already upright and aligned on the
+    // insertion_fold stop, push up to standing height even if tucked height is 0.18-0.22 m.
+    const bool upright_squat_escape =
+        config_.dynamic_takeover && push_off_required_ && planting && !plant_capture
+        && remaining < 0.15f && measured_error < 0.25f && leg_split < 0.30f
+        && tilt < radians(18.0) && gyro.norm() < 2.0f && phase_reached_(step, 0.20);
+    if (plant_capture || upright_squat_escape) {
         if (push_off_required_)
             start_thrust_(reference);
         else
             enter_(JointReferenceRecoveryPhase::kCapture);
     }
-    // A moving recovery must continue as soon as the measured fold is reached.
-    // Holding an unbalanced body here loses the impulse needed by the next stroke.
+    // A moving recovery must continue once the fold is reached, if legs stall against the
+    // ground after 0.25 s, or on the 0.85 s timeout fallback under weak DR.
     const double fold_min_seconds = config_.dynamic_takeover ? 0.06 : 0.3;
-    if (!plant_capture && folding && remaining < 0.02f && measured_error < 0.6f
+    const bool fold_stalled =
+        phase_reached_(step, 0.25) && dq.head<4>().cwiseAbs().maxCoeff() < 0.60f;
+    const bool fold_ready =
+        !config_.dynamic_takeover || (folded_() && measured_error < 0.42f) || fold_stalled
+        || phase_reached_(step, 0.85);
+    if (!plant_capture && !upright_squat_escape && folding && remaining < 0.04f && fold_ready
         && phase_reached_(step, fold_min_seconds)) {
         if (route_ == JointReferenceRecoveryRoute::kOrbitPositive
             || route_ == JointReferenceRecoveryRoute::kOrbitNegative) {
@@ -803,15 +848,18 @@ void JointReferenceRecoveryController::update_transitions_(
         fail_(2);
     plant_ticks_ = planting && feedback.support ? plant_ticks_ + 1 : 0;
     durations_.plant = planting && feedback.support ? durations_.plant + dt : 0.0;
-    const bool planted = !plant_capture && planting && remaining < 0.15f && measured_error < 0.5f
-                      && reached_(plant_ticks_, durations_.plant, 0.06);
+    const bool plant_aligned =
+        (measured_error < 0.30f && leg_split < 0.30f) || phase_reached_(step, 1.5);
+    const bool planted = !plant_capture && !upright_squat_escape && planting && remaining < 0.15f
+                      && plant_aligned && reached_(plant_ticks_, durations_.plant, 0.06);
     if (planted) {
         if (push_off_required_)
             start_thrust_(reference);
         else
             enter_(JointReferenceRecoveryPhase::kPrepare);
     }
-    if (!plant_capture && planting && !planted && phase_reached_(step, 2.5))
+    if (!plant_capture && !upright_squat_escape && planting && !planted
+        && phase_reached_(step, 2.5))
         fail_(3);
     const bool orbit_contact = orbiting && feedback.support && tilt < radians(145.0)
                             && height > 0.12f && orbit_angle_ > 3.7f;
@@ -819,10 +867,9 @@ void JointReferenceRecoveryController::update_transitions_(
         start_thrust_(reference);
     // A shell-supported upright recovery needs an extension before the low
     // capture reference. Otherwise the actor inherits the floor contact.
-    // Ending the stroke uses geometry: the push can exceed the support
-    // observer's acceleration window. Actor transfer still requires support.
     const float push_clearance = feedback.support ? kPushOffClearance : kCaptureClearance;
-    const bool inserted_low = (folding || planting) && folded_() && feedback.support;
+    const bool inserted_low = (folding || planting) && folded_() && feedback.support
+                           && leg_split < 0.35f && measured_error < 0.35f;
     if ((thrusting || inserted_low) && push_off_required_ && tilt < radians(45.0)
         && height > body_geometry::support_depth(step.gravity) + push_clearance) {
         push_off_required_ = false;
@@ -855,10 +902,14 @@ void JointReferenceRecoveryController::update_transitions_(
     // test cannot require a balancing wheel to settle before a moving capture.
     // Acquire several actual sensor frames before trusting a cold IMU/filter
     // baseline. This is startup sensing time, not a standing-stability dwell.
+    const bool capture_escape =
+        config_.dynamic_takeover && (capturing || preparing) && phase_reached_(step, 0.25)
+        && feedback.support && height > 0.25f && tilt < radians(12.0) && gyro.norm() < 3.0f
+        && dq.tail<2>().cwiseAbs().maxCoeff() < 25.0f;
     const bool captured_for_rl =
         !plant_capture && enabled_ && phase_ < JointReferenceRecoveryPhase::kBlend
         && reached_(age_ticks_, durations_.age, 0.06) && config_.dynamic_takeover
-        && feedback.rl_capture_ready && feedback.support;
+        && ((feedback.rl_capture_ready && feedback.support) || capture_escape);
     if (captured_for_rl
         || (!config_.dynamic_takeover && preparing
             && reached_(ready_ticks_, durations_.ready, 0.1)))
@@ -901,27 +952,45 @@ void JointReferenceRecoveryController::update_wheels_(const StepContext& step, b
     const bool is_prepare = phase_ == JointReferenceRecoveryPhase::kPrepare;
     const bool is_push_off = phase_ == JointReferenceRecoveryPhase::kThrust && push_off_required_;
     const bool is_insertion = phase_ == JointReferenceRecoveryPhase::kPlant && push_off_required_;
+    const Vector4f axes = config_.root_axis_signs.cast<float>();
+    const float left_heading = continuous_q_.head<2>().mean() * axes[0];
+    const float right_heading = continuous_q_.segment<2>(2).mean() * axes[2];
+    const float leg_split_w = std::abs(wrapped(left_heading - right_heading));
+    // With both legs behind or ahead of the hips, defer pitch control until thrust to avoid
+    // driving away or slamming torque mid-sweep.
+    const bool balance_on_insertion = is_insertion && !both_legs_rear_ && !both_legs_front_
+                                   && leg_split_w < 0.35f
+                                   && std::abs(wrapped(left_heading)) < kVerticalHeadingLimit
+                                   && std::abs(wrapped(right_heading)) < kVerticalHeadingLimit;
     const bool is_blend = enabled_ && phase_ == JointReferenceRecoveryPhase::kBlend;
     const float balance_limit =
         radians(is_capture ? config_.capture_tilt_limit_deg : config_.prepare_tilt_limit_deg);
     // Keep pitch damping while the grounded start acquires wheel load or its
-    // lift impulse changes acceleration. Actor transfer still requires support.
-    // Grounded capture must retain the reaction torque through transient unloading.
+    // lift impulse changes acceleration, but wait until legs are near vertical during PLANT
+    // so wheels do not pre-spin and yank folded knees open.
     const bool eligible =
         enabled_ && release_finished_
-        && (supported || is_insertion || is_push_off || (grounded_start_ && is_capture))
+        && (supported || balance_on_insertion || is_push_off || is_capture || is_prepare)
         && tilt < balance_limit
-        && (is_prepare || is_capture || is_push_off || is_insertion
+        && (is_prepare || is_capture || is_push_off || balance_on_insertion
             || (is_blend && phase == JointReferenceRecoveryPhase::kPrepare))
         && config_.wheel_balance_enabled;
     const bool retained = is_blend && wheel_balance_active_ && supported && tilt < balance_limit;
     Eigen::Vector2f desired =
         retained ? Eigen::Vector2f(targets_.tail<2>()) : Eigen::Vector2f::Zero();
     if (eligible) {
+        const Eigen::Vector2f w_signs = config_.wheel_axis_signs.cast<float>();
+        const float v_wheel = 0.5f * (dq[4] * w_signs[0] + dq[5] * w_signs[1]);
+        const float vel_lim = static_cast<float>(config_.wheel_vel_bias_limit_nm);
+        const float vel_bias = std::clamp(
+            static_cast<float>(config_.wheel_vel_kp_nm_s_rad) * v_wheel, -vel_lim, vel_lim);
         const float effort = static_cast<float>(config_.pitch_kp_nm_rad) * pitch
-                           + static_cast<float>(config_.pitch_kd_nm_s_rad) * gyro.y();
-        desired = effort * config_.wheel_axis_signs.cast<float>() / 0.6f
+                           + static_cast<float>(config_.pitch_kd_nm_s_rad) * gyro.y()
+                           + vel_bias;
+        desired = effort * w_signs / 0.6f
                 + (1.0f - static_cast<float>(config_.wheel_damping_nm_s_rad) / 0.6f) * dq.tail<2>();
+        if (is_insertion || !supported)
+            desired = desired.cwiseMax(-10.0f).cwiseMin(10.0f);
     }
     wheel_balance_active_ = eligible || retained;
     targets_.tail<2>() = desired;
@@ -940,8 +1009,26 @@ JointReferenceRecoveryVector6 JointReferenceRecoveryController::torques(
     Vector6f script;
     script.head<4>() = config_.leg_kp.cast<float>().cwiseProduct(targets_.head<4>() - q.head<4>())
                      - config_.leg_kd.cast<float>().cwiseProduct(dq.head<4>());
+    if (phase_ < JointReferenceRecoveryPhase::kBlend) {
+        const auto extra = tuck_torque(
+            {q[0], q[1], q[2], q[3]},
+            {targets_[0], targets_[1], targets_[2], targets_[3]},
+            {script[0], script[1], script[2], script[3]}, true);
+        for (int i = 0; i < 4; ++i)
+            script[i] += static_cast<float>(extra[i]);
+    }
+    // Reduce passive damping gain in PLANT for rear-leg starts (avoids 30 Hz chatter while keeping
+    // front-leg starts damped at 0.6 so wheels do not freewheel forward before THRUST),
+    // and ramp wheel gain over the first 50 ms of THRUST to soften the torque step.
+    const bool plant_passive = phase_ == JointReferenceRecoveryPhase::kPlant && push_off_required_
+                            && both_legs_rear_ && !wheel_balance_active_;
+    const float wheel_gain = plant_passive
+        ? 0.15f
+        : (phase_ == JointReferenceRecoveryPhase::kThrust && push_off_required_)
+              ? 0.6f * std::clamp(phase_elapsed_() / 0.05f, 0.25f, 1.0f)
+              : 0.6f;
     script.tail<2>() =
-        0.6f * (targets_.tail<2>() - dq.tail<2>()) + feedback.wheel_probe_torque.cast<float>();
+        wheel_gain * (targets_.tail<2>() - dq.tail<2>()) + feedback.wheel_probe_torque.cast<float>();
     script.head<4>() = script.head<4>().cwiseMax(-40.0f).cwiseMin(40.0f);
     script.tail<2>() = script.tail<2>().cwiseMax(-4.5f).cwiseMin(4.5f);
     Vector6f actor = rl_torque.cast<float>();
