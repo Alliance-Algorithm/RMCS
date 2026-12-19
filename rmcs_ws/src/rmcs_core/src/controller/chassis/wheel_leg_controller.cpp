@@ -611,9 +611,21 @@ private:
         *step_up_active_ = step_up_.active();
         *step_up_phase_ = static_cast<int>(step_up_.phase());
         if (done) {
-            node::info("Step-up complete; handing control back to RL");
+            node::info("Step-up complete; entering self-righting recovery before RL handover");
+            support_observer_.reset();
+            recovery_.reset(wheel_leg::JointReferenceRecoveryVector6::Zero(), false);
+            recovery_started_ = false;
+            *recovery_phase_ = *recovery_fault_ = *recovery_blockers_ = 0;
+            *recovery_capture_ready_ = false;
+            *recovery_reversals_ = 0;
+            *recovery_direction_ = 0.;
+            *recovery_yaw_active_ = false;
+            policy_command_->setZero();
+            *policy_height_ = wheel_leg::jump_policy::kStandingHeight;
+            *state_ = static_cast<int>(State::kRecovering);
             last_command_tick_.reset();
-            return false;
+            update_recovery();
+            return true;
         }
         if (step_up_.phase() != prev_phase) {
             node::info(
