@@ -66,8 +66,8 @@ public:
               .leg_kd = node::param_or("step_up_leg_kd", 2.5),
               .leg_torque_limit = node::param_or("step_up_leg_torque_limit", 30.0),
               .max_delta_rad = node::param_or("step_up_max_delta_rad", 1.32),
-              .fold_rate_rad_s = node::param_or("step_up_fold_rate_rad_s", 10.0),
-              .swing_rate_rad_s = node::param_or("step_up_swing_rate_rad_s", 8.0)})
+              .fold_rate_rad_s = node::param_or("step_up_fold_rate_rad_s", 4.0),
+              .swing_rate_rad_s = node::param_or("step_up_swing_rate_rad_s", 3.0)})
         , recovery_config_(
               node::param_or("recovery_use_policy_leg_pd", false)
                   ? wheel_leg::make_recovery_config(leg_pd_.kp, leg_pd_.kd)
@@ -261,6 +261,7 @@ private:
         last_yaw_warning_.reset();
         reset_jump();
         step_up_.reset();
+        step_up_height_override_active_ = false;
         *step_up_active_ = false;
         *step_up_phase_ = 0;
         jump_pd_blend_ = 0.;
@@ -454,7 +455,9 @@ private:
         last_command_tick_ = *update_count_;
         if (*state_ == static_cast<int>(State::kRecovering)) {
             policy_command_->setZero();
-            *policy_height_ = wheel_leg::jump_policy::kStandingHeight;
+            *policy_height_ = step_up_height_override_active_
+                                ? wheel_leg::jump_policy::kHeightMin
+                                : wheel_leg::jump_policy::kStandingHeight;
             return;
         }
         if (!control_velocity_->vector.allFinite() || !std::isfinite(*control_height_)) {
@@ -482,10 +485,15 @@ private:
         *policy_command_ = Eigen::Vector3d{
             vx, 0.,
             std::clamp(control_velocity_->vector.z(), -policy_yaw_limit_, policy_yaw_limit_)};
+        if (step_up_height_override_active_
+            && std::abs(*control_height_ - step_up_last_control_height_) > 1e-4)
+            step_up_height_override_active_ = false;
+        const double requested_height =
+            step_up_height_override_active_ ? wheel_leg::jump_policy::kHeightMin : *control_height_;
         const double step = wheel_leg::jump_policy::kHeightRate / *policy_rate_;
         *policy_height_ += std::clamp(
             std::clamp(
-                *control_height_, wheel_leg::jump_policy::kHeightMin,
+                requested_height, wheel_leg::jump_policy::kHeightMin,
                 wheel_leg::jump_policy::kHeightMax)
                 - *policy_height_,
             -step, step);
@@ -611,7 +619,9 @@ private:
         *step_up_active_ = step_up_.active();
         *step_up_phase_ = static_cast<int>(step_up_.phase());
         if (done) {
-            node::info("Step-up complete; entering self-righting recovery before RL handover");
+            node::info(
+                "Step-up complete; handing directly to RL at minimum height ({:.3f} m)",
+                wheel_leg::jump_policy::kHeightMin);
             support_observer_.reset();
             recovery_.reset(wheel_leg::JointReferenceRecoveryVector6::Zero(), false);
             recovery_started_ = false;
@@ -621,10 +631,12 @@ private:
             *recovery_direction_ = 0.;
             *recovery_yaw_active_ = false;
             policy_command_->setZero();
-            *policy_height_ = wheel_leg::jump_policy::kStandingHeight;
-            *state_ = static_cast<int>(State::kRecovering);
+            step_up_height_override_active_ = true;
+            step_up_last_control_height_ = *control_height_;
+            *policy_height_ = wheel_leg::jump_policy::kHeightMin;
+            *state_ = static_cast<int>(State::kRunning);
             last_command_tick_.reset();
-            update_recovery();
+            *action_applied_ = false;
             return true;
         }
         if (step_up_.phase() != prev_phase) {
@@ -737,6 +749,8 @@ private:
     wheel_leg::ClosedChainSupportObserver support_observer_{
         wheel_leg::recovery_leg_geometry(), .005};
     bool recovery_started_ = false;
+    bool step_up_height_override_active_ = false;
+    double step_up_last_control_height_ = 0.;
     std::optional<std::size_t> last_yaw_warning_;
     double moving_jump_vx_max_ = wheel_leg::jump_policy::kMovingVxMax;
     double policy_yaw_limit_ = wheel_leg::jump_policy::kYawLimit;

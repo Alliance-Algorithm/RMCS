@@ -136,8 +136,8 @@ wheel_leg_controller:
     step_up_leg_kd: 2.5
     step_up_leg_torque_limit: 30.0
     step_up_max_delta_rad: 1.32
-    step_up_fold_rate_rad_s: 10.0
-    step_up_swing_rate_rad_s: 8.0
+    step_up_fold_rate_rad_s: 4.0
+    step_up_swing_rate_rad_s: 3.0
     # V28 nominal RL leg PD + dual-gain jump PD schedule (65/2.2, 60/1.8).
     hip_kp: 40.0
     hip_kd: 1.8

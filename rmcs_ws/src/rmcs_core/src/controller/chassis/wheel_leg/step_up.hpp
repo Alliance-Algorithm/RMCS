@@ -54,8 +54,8 @@ public:
         double leg_kd = 2.5;
         double leg_torque_limit = 30.0;
         double max_delta_rad = 1.32;
-        double fold_rate_rad_s = 10.0;
-        double swing_rate_rad_s = 8.0;
+        double fold_rate_rad_s = 4.0;
+        double swing_rate_rad_s = 3.0;
     };
 
     explicit StepUpController(Config config)
@@ -273,6 +273,8 @@ public:
                 phase_time_s_ = 0.;
             }
         } else if (phase_ == Phase::kSettleFwd) {
+            // Pull the tucked wheels onto the step top, then hold them tucked under the body
+            // (c_des = 0, d_des = kDeltaMin) and hand directly back to RL at minimum height.
             if (wheel_x_rel_step_ < 0.22 && phase_time_s_ < 0.45) {
                 c_des = -0.10;
                 d_des = kDeltaMin;
@@ -280,24 +282,30 @@ public:
                 target[4] = +10.0 - yaw_corr;
                 target[5] = -(10.0 + yaw_corr);
                 wheel_tau_cap = 3.8;
+                c_rate = 6.0;
+                d_rate = 6.0;
             } else {
-                const double frac = std::min(1.0, std::max(0.0, (phase_time_s_ - 0.10) / 0.35));
                 c_des = 0.0;
-                d_des = kDeltaMin + 0.65 * frac;
-                const double yaw_corr = std::clamp(config_.settle_yaw_kp * yaw_err, -4.0, 4.0);
-                target[4] = +5.0 - yaw_corr;
-                target[5] = -(5.0 + yaw_corr);
-                wheel_tau_cap = 2.5;
+                d_des = kDeltaMin;
+                target[4] = 0.;
+                target[5] = 0.;
+                wheel_tau_cap = 1.5;
+                c_rate = config_.swing_rate_rad_s;
+                d_rate = config_.fold_rate_rad_s;
+                if ((std::abs(common_avg) < 0.08 && delta_avg < 0.05)
+                    || phase_time_s_ >= config_.settle_timeout_s) {
+                    reset();
+                    return true;
+                }
             }
-            c_rate = 6.0;
-            d_rate = 6.0;
-            if ((wheel_x_rel_step_ >= 0.30 && phase_time_s_ >= 0.30)
-                || phase_time_s_ >= config_.settle_timeout_s) {
+            if (phase_time_s_ >= config_.settle_timeout_s) {
                 reset();
                 return true;
             }
         }
 
+        c_rate = std::min(c_rate, config_.swing_rate_rad_s);
+        d_rate = std::min(d_rate, config_.fold_rate_rad_s);
         target_common_ += std::clamp(c_des - target_common_, -c_rate * dt, c_rate * dt);
         target_delta_ += std::clamp(d_des - target_delta_, -d_rate * dt, d_rate * dt);
         target_delta_ = std::clamp(target_delta_, kDeltaMin, config_.max_delta_rad);

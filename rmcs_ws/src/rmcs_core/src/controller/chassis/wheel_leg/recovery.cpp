@@ -513,7 +513,7 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
         selected = JointReferenceRecoveryRoute::kUpright;
     if (phase_ == JointReferenceRecoveryPhase::kSelect) {
         route_ = selected;
-        push_off_required_ = config_.dynamic_takeover && tilt < radians(15.0)
+        push_off_required_ = config_.dynamic_takeover && tilt < radians(25.0)
                           && (route_ == JointReferenceRecoveryRoute::kUpright
                               || route_ == JointReferenceRecoveryRoute::kPlant)
                           && height < body_geometry::support_depth(gravity) + kPushOffClearance;
@@ -792,7 +792,7 @@ void JointReferenceRecoveryController::update_transitions_(
         config_.dynamic_takeover
         && (route_ == JointReferenceRecoveryRoute::kPlant
             || (push_off_required_ && route_ == JointReferenceRecoveryRoute::kUpright))
-        && (folding || planting) && (!push_off_required_ || !folding)
+        && planting
         && leg_split < 0.30f
         && (!push_off_required_ || (remaining < 0.15f && measured_error < 0.25f))
         && feedback.support && height > 0.22f && tilt < radians(40.0) && gyro.norm() < 8.0f;
@@ -883,7 +883,17 @@ void JointReferenceRecoveryController::update_transitions_(
     if (orbiting && !orbit_contact && !captured
         && orbit_angle_ >= static_cast<float>(2.0 * std::numbers::pi * config_.orbit_turns))
         fail_(4);
-    if (capturing && !grounded_start_ && tilt < radians(20.0) && feedback.support && height > 0.22f)
+    const RecoveryCaptureLimits capture_limits{};
+    bool capture_hinges_ok = true;
+    for (int side = 0; side < 2; ++side) {
+        const int hip = 2 * side;
+        const double relative =
+            (side == 0 ? 1.0 : -1.0) * (feedback.q[hip + 1] - feedback.q[hip]);
+        if (relative < capture_limits.hinge_min[side] || relative > capture_limits.hinge_max[side])
+            capture_hinges_ok = false;
+    }
+    if (capturing && !grounded_start_ && tilt < radians(20.0) && feedback.support && height > 0.22f
+        && gyro.norm() < static_cast<float>(capture_limits.gyro) && capture_hinges_ok)
         enter_(JointReferenceRecoveryPhase::kPrepare);
     const bool stable = feedback.support && feedback.body_clear
                      && tilt < static_cast<float>(config_.handover_tilt_rad)
