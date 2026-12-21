@@ -38,9 +38,6 @@ wheel_leg:
     pitch_motor_zero_point: 12637
     # Sensor-frame BMI088 zero-rate bias measured at 50 C steady state [rad/s].
     chassis_imu_gyro_bias_rad_per_sec: [-0.00003, -0.00141, 0.00016]
-    # Single-stage 1 ms gyro LPF default; set tau=0.0 to disable, or stages=2, tau=0.002 to restore 52261536.
-    chassis_imu_gyro_filter_tau_s: 0.005
-    chassis_imu_gyro_filter_stages: 1
 
 wheel_leg_chassis_controller:
   ros__parameters:
@@ -55,14 +52,6 @@ wheel_leg_chassis_controller:
     command_height_max: 0.42
     default_command_height: 0.305
     height_rate: 0.4
-
-wheel_leg_observation:
-  ros__parameters:
-    # Optional post-EKF 1 kHz LPF on RL gyro observation only (does not lag EKF gravity or gimbal).
-    # Set tau=0.0 to disable; 0.005 (5 ms) gives anti-aliasing, 0.010-0.015 damps +10-15 ms delay.
-    # Axes: "pitch" (gyro_y only), "roll_pitch" (gyro_x/y), or "all" (gyro_x/y/z).
-    gyro_observation_filter_tau_s: 0.00
-    gyro_observation_filter_axes: "pitch"
 
 rl_bridge:
   ros__parameters:

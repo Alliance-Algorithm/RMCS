@@ -28,8 +28,6 @@ public:
         // Body origin -> accelerometer, in body axes, metres.
         Eigen::Vector3d sensor_position_body_m = Eigen::Vector3d::Zero();
         double angular_acceleration_filter_tau_s = 0.01;
-        double gyro_filter_tau_s = 0.0;
-        int gyro_filter_stages = 2;
         double stationary_bias_window_s = 0.0;
         Eigen::Vector3d gyro_bias_rad_per_sec = Eigen::Vector3d::Zero();
         filter::ImuEkf::Config ekf_config{};
@@ -64,10 +62,6 @@ public:
                        .norm()
                    > 1e-3)
             throw std::invalid_argument("IMU installation must be a proper rotation matrix");
-        if (!std::isfinite(config_.gyro_filter_tau_s) || config_.gyro_filter_tau_s < 0.0)
-            throw std::invalid_argument("IMU gyro filter tau must be finite and non-negative");
-        if (config_.gyro_filter_stages != 1 && config_.gyro_filter_stages != 2)
-            throw std::invalid_argument("IMU gyro filter stages must be 1 or 2");
     }
 
     Bmi088Ekf()
@@ -150,12 +144,11 @@ public:
         update_stationary_bias(raw_sensor_gyro, sample_time);
         const Eigen::Vector3d sensor_gyro = raw_sensor_gyro - gyro_bias_;
         const Eigen::Vector3d gyro_rad_per_sec = config_.body_to_sensor.transpose() * sensor_gyro;
-        const Eigen::Vector3d filtered_gyro_body = filter_gyro_body(gyro_rad_per_sec, sample_time);
 
         if (lever_arm_.enabled()) {
             if (gyro_saturated)
                 lever_arm_.reset();
-            else if (!lever_arm_.observe(filtered_gyro_body, sample_time))
+            else if (!lever_arm_.observe(gyro_rad_per_sec, sample_time))
                 return std::nullopt;
         }
 
@@ -169,7 +162,7 @@ public:
             ekf_state_time_ = sample.sample_time;
             const auto guard = std::scoped_lock{mutex_};
             latest_acceleration_ = AccelerationSnapshot{*corrected, sample.sample_time};
-            latest_snapshot_ = {ekf_.quaternion(), filtered_gyro_body, ekf_state_time_};
+            latest_snapshot_ = {ekf_.quaternion(), gyro_rad_per_sec, ekf_state_time_};
             initialized_ = true;
             pending_accel_sample_.reset();
         }
@@ -239,7 +232,7 @@ public:
 
         auto snapshot = Snapshot{
             ekf_.quaternion(),
-            filtered_gyro_body,
+            gyro_rad_per_sec,
             ekf_state_time_,
         };
         {
@@ -254,7 +247,6 @@ public:
         reset_bias_window();
         bias_accel_.reset();
         bias_last_time_ = {};
-        gyro_filter_last_time_.reset();
         lever_arm_.reset();
         pending_accel_sample_.reset();
         const auto guard = std::scoped_lock{mutex_};
@@ -338,31 +330,6 @@ private:
         reset_bias_window();
     }
 
-    Eigen::Vector3d
-        filter_gyro_body(const Eigen::Vector3d& gyro_rad_per_sec, TimePoint sample_time) noexcept {
-        if (config_.gyro_filter_tau_s <= 0.0)
-            return gyro_rad_per_sec;
-        if (!gyro_filter_last_time_) {
-            gyro_filter_last_time_ = sample_time;
-            gyro_stage_ = filtered_gyro_body_ = gyro_rad_per_sec;
-            return filtered_gyro_body_;
-        }
-        const double dt =
-            std::chrono::duration<double>{sample_time - *gyro_filter_last_time_}.count();
-        gyro_filter_last_time_ = sample_time;
-        if (dt <= 0.0 || dt > ImuLeverArm::kMaximumSampleInterval) {
-            gyro_stage_ = filtered_gyro_body_ = gyro_rad_per_sec;
-            return filtered_gyro_body_;
-        }
-        const double alpha = dt / (config_.gyro_filter_tau_s + dt);
-        gyro_stage_ += alpha * (gyro_rad_per_sec - gyro_stage_);
-        if (config_.gyro_filter_stages == 1)
-            filtered_gyro_body_ = gyro_stage_;
-        else
-            filtered_gyro_body_ += alpha * (gyro_stage_ - filtered_gyro_body_);
-        return filtered_gyro_body_;
-    }
-
     const Config config_;
     ImuLeverArm lever_arm_;
 
@@ -382,10 +349,6 @@ private:
     std::size_t bias_count_ = 0;
     double bias_elapsed_s_ = 0.;
     double bias_energy_ = 0.;
-
-    Eigen::Vector3d gyro_stage_ = Eigen::Vector3d::Zero();
-    std::optional<TimePoint> gyro_filter_last_time_;
-    Eigen::Vector3d filtered_gyro_body_ = Eigen::Vector3d::Zero();
 
     struct AccelSample {
         Eigen::Vector3d accel_g;
