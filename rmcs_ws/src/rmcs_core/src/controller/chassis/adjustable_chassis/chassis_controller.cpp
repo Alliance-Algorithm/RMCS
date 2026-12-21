@@ -32,8 +32,7 @@ class AdjustableChassisController final
     static constexpr std::size_t master_lift_count = 4;
     static constexpr std::array lift_prefixes{
         "/chassis/lift/master_left_front", "/chassis/lift/master_left_back",
-        "/chassis/lift/master_right_back", "/chassis/lift/master_right_front",
-        "/chassis/lift/slave_left", "/chassis/lift/slave_right"};
+        "/chassis/lift/master_right_back", "/chassis/lift/master_right_front"};
 
     enum class LiftState { idle, homing, calibrated, fault };
     enum class LiftMode { inactive, extend, retract_front, retract_front_and_slave, retract_all };
@@ -74,12 +73,12 @@ public:
         const bool joystick_valid = std::isfinite(magnitude) && std::isfinite(yaw_input);
         const bool translating = magnitude > joystick_deadzone;
         const double angular_velocity = std::abs(yaw_input) > joystick_deadzone
-            ? angular_velocity_limit * 0.3 * yaw_input
-            : 0.0;
+                                          ? angular_velocity_limit * 0.3 * yaw_input
+                                          : 0.0;
         const bool rotating = angular_velocity != 0.0;
 
         const bool can_arm = left == Switch::DOWN && right == Switch::DOWN && joystick_valid
-            && !translating && !rotating;
+                          && !translating && !rotating;
         if (!armed_) {
             reset_motor();
             armed_ = can_arm;
@@ -133,9 +132,7 @@ private:
         slave_retract_travel_ = get_parameter_or("lift.slave_retract_travel", 0.0);
 
         const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
-        const auto valid_direction = [](double v) {
-            return v == 1.0 || v == -1.0 || v == 0.0;
-        };
+        const auto valid_direction = [](double v) { return v == 1.0 || v == -1.0 || v == 0.0; };
         if ((directions.size() != master_lift_count && directions.size() != lifts_.size())
             || !std::all_of(directions.begin(), directions.end(), valid_direction)
             || std::all_of(directions.begin(), directions.end(), [](double v) { return v == 0.0; })
@@ -203,8 +200,9 @@ private:
                 continue;
             if (!std::isfinite(lift.zero) && blocked_long_enough(lift, now))
                 lift.zero = *lift.angle;
-            *lift.target = std::isfinite(lift.zero) ? lift.zero
-                                                  : *lift.angle + lift.direction * lift_homing_lead;
+            *lift.target = std::isfinite(lift.zero)
+                             ? lift.zero
+                             : *lift.angle + lift.direction * lift_homing_lead;
         }
 
         if (std::all_of(lifts_.begin(), lifts_.end(), [](const LiftJoint& lift) {
@@ -212,8 +210,9 @@ private:
             })) {
             lift_state_ = LiftState::calibrated;
             RCLCPP_INFO(
-                get_logger(), "Lift zeros (master LF, LB, RB, RF, slave L, R; nan means disabled): "
-                              "%.4f, %.4f, %.4f, %.4f, %.4f, %.4f rad",
+                get_logger(),
+                "Lift zeros (master LF, LB, RB, RF, slave L, R; nan means disabled): "
+                "%.4f, %.4f, %.4f, %.4f, %.4f, %.4f rad",
                 lifts_[0].zero, lifts_[1].zero, lifts_[2].zero, lifts_[3].zero, lifts_[4].zero,
                 lifts_[5].zero);
         }
@@ -226,8 +225,8 @@ private:
             (mode == LiftMode::retract_front_and_slave || mode == LiftMode::retract_all)
                 ? slave_retract_travel_
                 : 0.0;
-        const std::array travel{
-            front_travel, back_travel, back_travel, front_travel, slave_travel, slave_travel};
+        const std::array travel{front_travel, back_travel,  back_travel,
+                                front_travel, slave_travel, slave_travel};
 
         std::array<double, lift_prefixes.size()> targets{};
         bool hold_lifts = false;
@@ -284,7 +283,7 @@ private:
         for (std::size_t i = 0; i < master_lift_count; ++i) {
             const auto& lift = lifts_[i];
             (*master_lift_retracting_)[i] = lift.direction != 0.0 && travel[i] > 0.0
-                && !lift.stalled_target && *lift.target == targets[i];
+                                         && !lift.stalled_target && *lift.target == targets[i];
         }
     }
 
