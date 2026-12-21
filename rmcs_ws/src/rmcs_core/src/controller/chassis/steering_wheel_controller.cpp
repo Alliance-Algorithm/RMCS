@@ -43,44 +43,44 @@ public:
         , steering_angle_pid_(30.0, 0.0, 0.0)
         , wheel_velocity_pid_(0.6, 0.0, 0.0) {
 
-        register_input("/remote/joystick/right", joystick_right_); 
+        register_input("/remote/joystick/right", joystick_right_);
         register_input("/remote/joystick/left", joystick_left_);
 
-        register_input("/steering/steering/lf/angle", left_front_steering_angle_);
-        register_input("/steering/steering/lb/angle", left_back_steering_angle_);
-        register_input("/steering/steering/rb/angle", right_back_steering_angle_);
-        register_input("/steering/steering/rf/angle", right_front_steering_angle_);
+        register_input("/chassis/steering/left_front/angle", left_front_steering_angle_);
+        register_input("/chassis/steering/left_back/angle", left_back_steering_angle_);
+        register_input("/chassis/steering/right_back/angle", right_back_steering_angle_);
+        register_input("/chassis/steering/right_front/angle", right_front_steering_angle_);
 
-        register_input("/steering/steering/lf/velocity", left_front_steering_velocity_);
-        register_input("/steering/steering/lb/velocity", left_back_steering_velocity_);
-        register_input("/steering/steering/rb/velocity", right_back_steering_velocity_);
-        register_input("/steering/steering/rf/velocity", right_front_steering_velocity_);
+        register_input("/chassis/steering/left_front/velocity", left_front_steering_velocity_);
+        register_input("/chassis/steering/left_back/velocity", left_back_steering_velocity_);
+        register_input("/chassis/steering/right_back/velocity", right_back_steering_velocity_);
+        register_input("/chassis/steering/right_front/velocity", right_front_steering_velocity_);
 
-        register_input("/steering/wheel/lf/velocity", left_front_wheel_velocity_);
-        register_input("/steering/wheel/lb/velocity", left_back_wheel_velocity_);
-        register_input("/steering/wheel/rb/velocity", right_back_wheel_velocity_);
-        register_input("/steering/wheel/rf/velocity", right_front_wheel_velocity_);
+        register_input("/chassis/wheel/left_front/velocity", left_front_wheel_velocity_);
+        register_input("/chassis/wheel/left_back/velocity", left_back_wheel_velocity_);
+        register_input("/chassis/wheel/right_back/velocity", right_back_wheel_velocity_);
+        register_input("/chassis/wheel/right_front/velocity", right_front_wheel_velocity_);
 
-        register_input("yaw_imu_velocity", chassis_yaw_velocity_imu_);
+        register_input("/chassis/yaw_imu_velocity", chassis_yaw_velocity_imu_);
         register_input("/chassis/control_velocity", chassis_control_velocity_);
         register_input("/chassis/control_power_limit", power_limit_);
 
         register_output(
-            "/steering/steering/lf/control_torque", left_front_steering_control_torque_);
+            "/chassis/steering/left_front/control_torque", left_front_steering_control_torque_);
         register_output(
-            "/steering/steering/lb/control_torque", left_back_steering_control_torque_);
+            "/chassis/steering/left_back/control_torque", left_back_steering_control_torque_);
         register_output(
-            "/steering/steering/rb/control_torque", right_back_steering_control_torque_);
+            "/chassis/steering/right_back/control_torque", right_back_steering_control_torque_);
         register_output(
-            "/steering/steering/rf/control_torque", right_front_steering_control_torque_);
+            "/chassis/steering/right_front/control_torque", right_front_steering_control_torque_);
 
         register_output(
-            "/steering/wheel/lf/control_torque", left_front_wheel_control_torque_);
-        register_output("/steering/wheel/lb/control_torque", left_back_wheel_control_torque_);
+            "/chassis/wheel/left_front/control_torque", left_front_wheel_control_torque_);
+        register_output("/chassis/wheel/left_back/control_torque", left_back_wheel_control_torque_);
         register_output(
-            "/steering/wheel/rb/control_torque", right_back_wheel_control_torque_);
+            "/chassis/wheel/right_back/control_torque", right_back_wheel_control_torque_);
         register_output(
-            "/steering/wheel/rf/control_torque", right_front_wheel_control_torque_);
+            "/chassis/wheel/right_front/control_torque", right_front_wheel_control_torque_);
     }
 
     void update() override {

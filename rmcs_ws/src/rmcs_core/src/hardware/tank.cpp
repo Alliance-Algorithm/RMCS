@@ -1,11 +1,11 @@
-// #include <array>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
-// #include <cstdint>
-// #include <cstdio>
 #include <limits>
-// #include <map>
 #include <memory>
-// #include <mutex>
 #include <string>
 #include <utility>
 
@@ -25,6 +25,7 @@
 #include <std_msgs/msg/int32.hpp>
 
 #include "hardware/device/JimiDynamic.hpp"
+#include "hardware/device/bmi088.hpp"
 #include "hardware/device/bmi088_ekf.hpp"
 #include "hardware/device/board_clock_lifter.hpp"
 #include "hardware/device/can_packet.hpp"
@@ -45,6 +46,8 @@ public:
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)}
         , tank_command_(create_partner_component<TankCommand>("tank_command_", *this))
+        , chassis_board_(
+              *this, *tank_command_, get_parameter("board_serial_chassis_board").as_string())
         , arm_board_(*this, *tank_command_, get_parameter("board_serial_arm_board").as_string())
         , shooting_board_(
               *this, *tank_command_, get_parameter("board_serial_shooting_board").as_string()) {
@@ -58,12 +61,14 @@ public:
     ~Tank() override = default;
 
     void update() override {
+        chassis_board_.update();
         arm_board_.update();
         shooting_board_.update();
         remote_control_->update();
     }
 
     void command() {
+        chassis_board_.command();
         arm_board_.command();
         shooting_board_.command();
     }
@@ -72,19 +77,24 @@ private:
     void calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             get_logger(),
-            "\njoint_1:%lld\njoint_2:%u\njoint_3:%d\njoint_4:%d\njoint_5:%lld\njoint_6:%lld\n"
-            "joint_7:%lld\ngripper:%lld",
-            static_cast<long long>(arm_board_.joint1_.last_raw_angle()),
-            arm_board_.encoder_.get_raw_angle(), arm_board_.joint3_.get_raw_angle(),
-            arm_board_.joint4_.get_raw_angle(),
-            static_cast<long long>(arm_board_.joint5_.last_raw_angle()),
-            static_cast<long long>(arm_board_.joint6_.last_raw_angle()),
-            static_cast<long long>(arm_board_.joint7_.last_raw_angle()),
-            static_cast<long long>(arm_board_.gripper_.last_raw_angle()));
+            "steering_left_front:%d\nsteering_left_back:%d\nsteering_right_back:%d\nsteering_right_"
+            "front:%d\n",
+            chassis_board_.steering_motor_[0].calibrate_zero_point(),
+            chassis_board_.steering_motor_[1].calibrate_zero_point(),
+            chassis_board_.steering_motor_[2].calibrate_zero_point(),
+            chassis_board_.steering_motor_[3].calibrate_zero_point());
         RCLCPP_INFO(
-            get_logger(), "yaw_raw=%lld, pitch_raw=%lld",
-            static_cast<long long>(shooting_board_.shooting_yaw_.last_raw_angle()),
-            static_cast<long long>(shooting_board_.shooting_pitch_.last_raw_angle()));
+            get_logger(),
+            "\njoint_1:%ld\njoint_2:%d\njoint_3:%d\njoint_4:%d\njoint_5:%ld\njoint_6:%ld\n"
+            "joint_7:%ld\ngripper:%ld",
+            arm_board_.joint1_.calibrate_zero_point(), arm_board_.encoder_.get_raw_angle(),
+            arm_board_.joint3_.get_raw_angle(), arm_board_.joint4_.get_raw_angle(),
+            arm_board_.joint5_.calibrate_zero_point(), arm_board_.joint6_.calibrate_zero_point(),
+            arm_board_.joint7_.calibrate_zero_point(), arm_board_.gripper_.calibrate_zero_point());
+        RCLCPP_INFO(
+            get_logger(), "yaw_raw=%ld, pitch_raw=%ld",
+            shooting_board_.shooting_yaw_.calibrate_zero_point(),
+            shooting_board_.shooting_pitch_.calibrate_zero_point());
     }
 
     class TankCommand : public rmcs_executor::Component {
@@ -96,6 +106,212 @@ private:
 
     private:
         Tank& tank_;
+    };
+
+    class ChassisBoard final
+        : public librmcs::board::RmcsBoardLite::Callback
+        , rclcpp::Node {
+    public:
+        friend class Tank;
+
+        explicit ChassisBoard(
+            Tank& tank, [[maybe_unused]] TankCommand& tank_command,
+            const std::string& serial_filter)
+            : rclcpp::Node{"chassis_board"}
+            , bmi088_(1000, 0.2, 0)
+            , steering_motor_(
+                  {tank, tank_command, "/chassis/steering/left_front"},
+                  {tank, tank_command, "/chassis/steering/left_back"},
+                  {tank, tank_command, "/chassis/steering/right_back"},
+                  {tank, tank_command, "/chassis/steering/right_front"})
+            , wheel_motor_(
+                  {tank, tank_command, "/chassis/wheel/left_front"},
+                  {tank, tank_command, "/chassis/wheel/left_back"},
+                  {tank, tank_command, "/chassis/wheel/right_back"},
+                  {tank, tank_command, "/chassis/wheel/right_front"})
+            , lift_motor_(
+                  {tank, tank_command, "/chassis/lift/left_front"},
+                  {tank, tank_command, "/chassis/lift/left_back"},
+                  {tank, tank_command, "/chassis/lift/right_back"},
+                  {tank, tank_command, "/chassis/lift/right_front"}) {
+
+            auto zero_point = [&tank](const char* name) {
+                return static_cast<int>(tank.get_parameter(name).as_int());
+            };
+
+            steering_motor_[0].configure(
+                device::DjiMotorConfig{device::DjiMotorType::GM6020}
+                    .reverse()
+                    .set_encoder_zero_point(zero_point("steering_left_front_zero_point")));
+            steering_motor_[1].configure(
+                device::DjiMotorConfig{device::DjiMotorType::GM6020}
+                    .reverse()
+                    .set_encoder_zero_point(zero_point("steering_left_back_zero_point")));
+            steering_motor_[2].configure(
+                device::DjiMotorConfig{device::DjiMotorType::GM6020}
+                    .reverse()
+                    .set_encoder_zero_point(zero_point("steering_right_back_zero_point")));
+            steering_motor_[3].configure(
+                device::DjiMotorConfig{device::DjiMotorType::GM6020}
+                    .reverse()
+                    .set_encoder_zero_point(zero_point("steering_right_front_zero_point")));
+
+            wheel_motor_[0].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    2232. / 169.));
+            wheel_motor_[1].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    2232. / 169.));
+            wheel_motor_[2].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    2232. / 169.));
+            wheel_motor_[3].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                    2232. / 169.));
+
+            lift_motor_[0].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                    .reverse()
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(27.));
+            lift_motor_[1].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                    .reverse()
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(27.));
+            lift_motor_[2].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                    .reverse()
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(27.));
+            lift_motor_[3].configure(
+                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                    .reverse()
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(27.));
+
+            tank.register_output("/chassis/yaw_imu_velocity", yaw_imu_velocity_, NAN);
+            tank.register_output("/chassis/yaw_imu_angle", yaw_imu_angle_, NAN);
+            tank.register_output("/chassis/pitch_imu_velocity", pitch_imu_velocity_, NAN);
+            tank.register_output("/chassis/pitch_imu_angle", pitch_imu_angle_, NAN);
+            tank.register_output("/chassis/roll_imu_velocity", roll_imu_velocity_, NAN);
+            tank.register_output("/chassis/roll_imu_angle", roll_imu_angle_, NAN);
+
+            bmi088_.set_coordinate_mapping(
+                [](double x, double y, double z) { return std::make_tuple(+y, -x, +z); });
+
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
+                *this, serial_filter, librmcs::board::AdvancedOptions{});
+        }
+        ~ChassisBoard() final {}
+
+        void update() {
+            update_imu();
+            update_motor();
+        }
+        void command() {
+            auto tx = board_->start_transmit();
+
+            for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
+                const auto& can_channel = Spec::kCans[i];
+                tx.can_transmit(
+                    can_channel, {
+                                     .can_id = 0x1FE,
+                                     .can_data =
+                                         device::CanPacket8{
+                                             steering_motor_[i].generate_command(),
+                                             device::CanPacket8::PaddingQuarter{},
+                                             device::CanPacket8::PaddingQuarter{},
+                                             device::CanPacket8::PaddingQuarter{}}
+                                             .as_bytes(),
+                                 });
+                tx.can_transmit(
+                    can_channel, {
+                                     .can_id = 0x200,
+                                     .can_data =
+                                         device::CanPacket8{
+                                             wheel_motor_[i].generate_command(),
+                                             lift_motor_[i].generate_command(),
+                                             device::CanPacket8::PaddingQuarter{},
+                                             device::CanPacket8::PaddingQuarter{}}
+                                             .as_bytes(),
+                                 });
+            }
+        }
+
+    private:
+        void update_imu() {
+            bmi088_.update_status();
+
+            const double q0 = bmi088_.q0();
+            const double q1 = bmi088_.q1();
+            const double q2 = bmi088_.q2();
+            const double q3 = bmi088_.q3();
+
+            *roll_imu_velocity_ = bmi088_.gx();
+            *pitch_imu_velocity_ = bmi088_.gy();
+            *yaw_imu_velocity_ = bmi088_.gz();
+
+            *roll_imu_angle_ =
+                std::atan2(2.0 * (q0 * q1 + q2 * q3), 1.0 - 2.0 * (q1 * q1 + q2 * q2));
+            *pitch_imu_angle_ = std::asin(std::clamp(2.0 * (q0 * q2 - q3 * q1), -1.0, 1.0));
+            *yaw_imu_angle_ =
+                std::atan2(2.0 * (q0 * q3 + q1 * q2), 1.0 - 2.0 * (q2 * q2 + q3 * q3));
+        }
+
+        void update_motor() {
+            for (auto& motor : steering_motor_)
+                motor.update();
+            for (auto& motor : wheel_motor_)
+                motor.update();
+            for (auto& motor : lift_motor_)
+                motor.update();
+        }
+
+    protected:
+        void can_receive_callback(
+            [[maybe_unused]] const Spec::Can& can,
+            [[maybe_unused]] const View::Can& data) override {
+
+            if (data.is_fdcan || data.is_extended_can_id || data.is_remote_transmission)
+                [[unlikely]]
+                return;
+
+            for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
+                if (can != Spec::kCans[i])
+                    continue;
+
+                switch (data.can_id) {
+                case 0x205: steering_motor_[i].store_status(data.can_data); break;
+                case 0x201: wheel_motor_[i].store_status(data.can_data); break;
+                case 0x202: lift_motor_[i].store_status(data.can_data); break;
+                default: break;
+                }
+            }
+        }
+        void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
+            bmi088_.store_accelerometer_status(data.x, data.y, data.z);
+        }
+
+        void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
+            bmi088_.store_gyroscope_status(data.x, data.y, data.z);
+        }
+
+    private:
+        device::Bmi088 bmi088_;
+
+        device::DjiMotor steering_motor_[4];
+        device::DjiMotor wheel_motor_[4];
+        device::DjiMotor lift_motor_[4];
+
+        OutputInterface<double> yaw_imu_velocity_;
+        OutputInterface<double> yaw_imu_angle_;
+        OutputInterface<double> pitch_imu_velocity_;
+        OutputInterface<double> pitch_imu_angle_;
+        OutputInterface<double> roll_imu_velocity_;
+        OutputInterface<double> roll_imu_angle_;
+
+        std::unique_ptr<librmcs::board::RmcsBoardLite> board_;
     };
 
     class ArmBoard final
@@ -626,6 +842,7 @@ private:
     };
 
     std::shared_ptr<TankCommand> tank_command_;
+    ChassisBoard chassis_board_;
     ArmBoard arm_board_;
     ShootingBoard shooting_board_;
     std::unique_ptr<device::RemoteControl> remote_control_;

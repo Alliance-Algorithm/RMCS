@@ -14,6 +14,11 @@ rmcs_executor:
     update_rate: 1000.0
     components:
       - rmcs_core::hardware::Tank -> tank
+
+      - rmcs_core::controller::chassis::AdjustableChassisController -> adjustable_chassis_controller
+      - rmcs_core::controller::chassis::SteeringWheelController -> steering_wheel_controller
+      - rmcs_core::controller::chassis::TankStabilizingController -> tank_stabilizing_controller
+
       - rmcs_core::controller::arm::ArmConfig -> arm_config
       - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
       - rmcs_core::controller::arm::ArmSolver -> arm_solver
@@ -34,15 +39,19 @@ rmcs_executor:
       - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
       - rmcs::AutoAimComponent -> auto_aim_component
 
-      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
-      
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster      
       # 需要用 RViz / Foxglove 看最小 TF 树（yaw_link -> pitch_link -> odom_imu）时取消注释
       # - rmcs_core::broadcaster::TfBroadcaster -> tf_broadcaster
 
 tank:
   ros__parameters:
+    board_serial_chassis_board: ""
     board_serial_arm_board: ""
     board_serial_shooting_board: ""
+    steering_left_front_zero_point: 3054
+    steering_left_back_zero_point: 428
+    steering_right_back_zero_point: 3739
+    steering_right_front_zero_point: 2387
     joint1_zero_point: 0
     joint2_zero_point: 3199
     joint3_zero_point: 29671
@@ -64,6 +73,63 @@ tank:
     joint3_mit_kd: 5.0
     joint4_mit_kp: 100.0
     joint4_mit_kd: 4.0
+
+adjustable_chassis_controller:
+  ros__parameters:
+    # Arm with both switches down and the driving axes centered.
+    # Both middle extends the lifts. Left middle and right up retracts the front lifts.
+    # Both up also retracts the slave lifts. Left up and right middle also retracts the rear lifts.
+    lift:
+      enabled: true
+      # Master LF, LB, RB, RF, then slave L, R. Use 0.0 until the down direction is known.
+      down_directions: [-1.0, 1.0, -1.0, 1.0, 1.0, -1.0]
+      stall_torque: 1.8       # N*m, measured feedback threshold for each lift
+      stall_speed: 0.05       # shaft rad/s
+      stall_time: 0.15        # s of low speed and high torque
+      position_tolerance: 0.3  # shaft rad
+      front_retract_travel: 12.5  # shaft rad from the lower limit for both front and rear lifts
+      slave_retract_travel: 12.50  # shaft rad from the lower limit
+
+steering_wheel_controller:
+  ros__parameters:
+    steering_angle_kp: 30.0
+    steering_velocity_kp: 0.15
+    mess: 35.0
+    moment_of_inertia: 2.0
+    vehicle_radius: 0.3238
+    wheel_radius: 0.055
+    friction_coefficient: 0.7
+    k1: 2.958580e+00
+    k2: 3.082190e-03
+    no_load_power: 15.37
+
+tank_stabilizing_controller:
+  ros__parameters:
+    # Terms: pid, zero_torque.
+    controller_list: [pid]
+
+    master_pos_kp: 10.0
+    master_pos_ki: 0.0
+    master_pos_kd: 0.05
+    master_pos_output_min: -5.0  # shaft rad/s
+    master_pos_output_max: 5.0   # shaft rad/s
+    master_vel_kp: 1.8
+    master_vel_ki: 0.0
+    master_vel_kd: 0.0
+    # Set both signed torque limits (N*m) before enabling the active-wheel lift.
+    master_vel_output_min: -8.0
+    master_vel_output_max: 8.0
+
+    slave_pos_kp: 25.0
+    slave_pos_ki: 0.0
+    slave_pos_kd: 0.0
+    slave_pos_output_min: -6.0  # shaft rad/s
+    slave_pos_output_max: 6.0   # shaft rad/s
+    slave_vel_kp: 1.0
+    slave_vel_ki: 0.0
+    slave_vel_kd: 0.0
+    slave_vel_output_min: -6.0  # N*m
+    slave_vel_output_max: 6.0   # N*m
 
 arm_config:
   ros__parameters:

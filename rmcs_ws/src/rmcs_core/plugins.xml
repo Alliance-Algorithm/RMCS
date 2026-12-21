@@ -9,7 +9,7 @@
     <description>Climber engineer hardware.</description>
   </class>
   <class type="rmcs_core::hardware::Tank" base_class_type="rmcs_executor::Component">
-    <description>Adjustable heavy hardware.</description>
+    <description>Adjustable tank hardware.</description>
   </class>
   <class type="rmcs_core::controller::arm::ArmConfig" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
@@ -77,8 +77,11 @@
   <class type="rmcs_core::controller::chassis::LunarRoverChassisController" base_class_type="rmcs_executor::Component">
     <description>Lunar rover chassis controller.</description>
   </class>
-  <class type="rmcs_core::controller::chassis::HeavyStabilizingController" base_class_type="rmcs_executor::Component">
-    <description>Gravity compensation and IMU self-leveling for the adjustable heavy chassis lifts.</description>
+  <class type="rmcs_core::controller::chassis::TankStabilizingController" base_class_type="rmcs_executor::Component">
+    <description>Position and velocity torque control for the adjustable tank chassis lifts.</description>
+  </class>
+  <class type="rmcs_core::controller::chassis::AdjustableChassisController" base_class_type="rmcs_executor::Component">
+    <description>Operator input and manual stair sequence for the adjustable tank chassis.</description>
   </class>
   <class type="rmcs_core::controller::chassis::SteeringWheelController" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>

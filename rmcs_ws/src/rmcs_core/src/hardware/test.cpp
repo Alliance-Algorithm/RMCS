@@ -40,9 +40,9 @@ public:
               get_component_name(),
               rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)}
         , logger_(get_logger())
-        , heavy_command_(create_partner_component<HeavyCommand>("heavy_command_", *this))
+        , tank_command_(create_partner_component<TankCommand>("tank_command_", *this))
         , chassis_board_(
-              *this, *heavy_command_, get_parameter("board_serial_chassis_board").as_string()) {
+              *this, *tank_command_, get_parameter("board_serial_chassis_board").as_string()) {
         calibrate_subscription_ = create_subscription<std_msgs::msg::Int32>(
             "/calibrate", rclcpp::QoS{0}, [this](std_msgs::msg::Int32::UniquePtr&& msg) {
                 calibrate_subscription_callback(std::move(msg));
@@ -60,15 +60,15 @@ private:
     }
 
     rclcpp::Logger logger_;
-    class HeavyCommand : public rmcs_executor::Component {
+    class TankCommand : public rmcs_executor::Component {
     public:
-        explicit HeavyCommand(TEST& heavy)
-            : heavy_(heavy) {}
-        void update() override { heavy_.command(); }
+        explicit TankCommand(TEST& tank)
+            : tank_(tank) {}
+        void update() override { tank_.command(); }
 
-        TEST& heavy_;
+        TEST& tank_;
     };
-    std::shared_ptr<HeavyCommand> heavy_command_;
+    std::shared_ptr<TankCommand> tank_command_;
 
     class ChassisBoard final
         : public librmcs::board::RmcsBoardLite::Callback
@@ -76,17 +76,17 @@ private:
     public:
         friend class TEST;
         explicit ChassisBoard(
-            TEST& heavy, [[maybe_unused]] HeavyCommand& heavy_command,
+            TEST& tank, [[maybe_unused]] TankCommand& tank_command,
             const std::string& serial_filter)
             : rclcpp::Node{"chassis_board"}
             , bmi088_(1000, 0.2, 0)
             , test_motor_(
-                  {heavy, heavy_command, "/chassis/steering/left_front"},
-                  {heavy, heavy_command, "/chassis/steering/left_back"},
-                  {heavy, heavy_command, "/chassis/steering/right_back"},
-                  {heavy, heavy_command, "/chassis/steering/right_front"})
-            , dm_(heavy, heavy_command, "/gimbal/big_yaw")
-            , lk_(heavy, heavy_command, "/gimbal/lk")
+                  {tank, tank_command, "/chassis/steering/left_front"},
+                  {tank, tank_command, "/chassis/steering/left_back"},
+                  {tank, tank_command, "/chassis/steering/right_back"},
+                  {tank, tank_command, "/chassis/steering/right_front"})
+            , dm_(tank, tank_command, "/gimbal/big_yaw")
+            , lk_(tank, tank_command, "/gimbal/lk")
             , pid_controller_(
                   {0.3, 0.0, 0.0}, {0.3, 0.0, 0.0}, {0.3, 0.0, 0.0}, {0.3, 0.0, 0.0},
                   {0.3, 0.0, 0.0}, {0.3, 0.0, 0.0}) {
@@ -106,23 +106,23 @@ private:
             dm_.configure(device::DMMotorConfig{device::DMMotorType::DM8009}.reverse());
             lk_.configure(device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei10}.set_reversed());
 
-            heavy.register_output("yaw_imu_velocity", yaw_imu_velocity, NAN);
-            heavy.register_output("yaw_imu_angle", yaw_imu_angle, NAN);
-            heavy.register_output("pitch_imu_velocity", pitch_imu_velocity, NAN);
-            heavy.register_output("pitch_imu_angle", pitch_imu_angle, NAN);
-            heavy.register_output("roll_imu_velocity", roll_imu_velocity, NAN);
-            heavy.register_output("roll_imu_angle", roll_imu_angle, NAN);
+            tank.register_output("yaw_imu_velocity", yaw_imu_velocity, NAN);
+            tank.register_output("yaw_imu_angle", yaw_imu_angle, NAN);
+            tank.register_output("pitch_imu_velocity", pitch_imu_velocity, NAN);
+            tank.register_output("pitch_imu_angle", pitch_imu_angle, NAN);
+            tank.register_output("roll_imu_velocity", roll_imu_velocity, NAN);
+            tank.register_output("roll_imu_angle", roll_imu_angle, NAN);
 
-            heavy.register_output(
+            tank.register_output(
                 "/chassis/steering/left_front/control_torque", control_torque_[0], NAN);
-            heavy.register_output(
+            tank.register_output(
                 "/chassis/steering/left_back/control_torque", control_torque_[1], NAN);
-            heavy.register_output(
+            tank.register_output(
                 "/chassis/steering/right_back/control_torque", control_torque_[2], NAN);
-            heavy.register_output(
+            tank.register_output(
                 "/chassis/steering/right_front/control_torque", control_torque_[3], NAN);
-            heavy.register_output("/gimbal/big_yaw/control_torque", control_torque_dm_, NAN);
-            heavy.register_output("/gimbal/lk/control_torque", control_torque_lk_, NAN);
+            tank.register_output("/gimbal/big_yaw/control_torque", control_torque_dm_, NAN);
+            tank.register_output("/gimbal/lk/control_torque", control_torque_lk_, NAN);
 
             motor_watchdog_.reset(1000);
 
