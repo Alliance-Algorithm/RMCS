@@ -15,12 +15,18 @@ class JumpCommand {
 public:
     enum class Phase { kIdle, kCrouch, kPush, kFlight, kRecover };
 
-    explicit JumpCommand(double apex, double request_duration = jump_policy::kRequestDuration)
+    explicit JumpCommand(
+        double apex, double request_duration = jump_policy::kRequestDuration,
+        double min_apex = jump_policy::kMinimumApex,
+        double max_apex = jump_policy::kMaximumApex)
         : apex_(apex)
         , request_duration_(request_duration) {
-        if (!std::isfinite(apex_) || apex_ < jump_policy::kMinimumApex
-            || apex_ > jump_policy::kMaximumApex)
-            throw std::invalid_argument("Jump apex is outside the policy contract");
+        if (!std::isfinite(min_apex) || !std::isfinite(max_apex)
+            || min_apex <= jump_policy::kReleaseHeight || min_apex > max_apex)
+            throw std::invalid_argument(
+                "Jump apex range must be finite, above release height, and min <= max");
+        if (!std::isfinite(apex_) || apex_ < min_apex || apex_ > max_apex)
+            throw std::invalid_argument("Jump apex is outside the configured range");
         if (!std::isfinite(request_duration_) || request_duration_ <= 0.)
             throw std::invalid_argument("Jump request duration must be finite and positive");
     }

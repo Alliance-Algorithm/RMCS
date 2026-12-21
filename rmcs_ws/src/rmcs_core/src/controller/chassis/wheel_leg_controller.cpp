@@ -39,7 +39,9 @@ public:
         , jump_pd_ramp_down_s_(node::param_or("jump_pd_ramp_down_s", 0.20))
         , jump_(
               get_parameter("jump_apex").as_double(),
-              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration))
+              node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration),
+              node::param_or("jump_min_apex", wheel_leg::jump_policy::kMinimumApex),
+              node::param_or("jump_max_apex", wheel_leg::jump_policy::kMaximumApex))
         , air_tuck_(wheel_leg::AirTuck::Config{
               .enabled = node::param_or("jump_air_tuck_enabled", false),
               .fraction = node::param_or("jump_air_tuck_fraction", 1.0),

@@ -41,8 +41,8 @@ wheel_leg:
 
 wheel_leg_chassis_controller:
   ros__parameters:
-    vx_max: 2.5 # Verified stable up to 2.7 m/s in MuJoCo +5 ms (max_tilt=6.5 deg at 2.5 m/s)
-    spin_yaw_rate_rpm: 120.0 # [rpm] (V28_24999 MuJoCo +5 ms: +111.7/-109.6 rpm actual, max_tilt=2.65/3.10 deg; OOD above 105 rpm training cap)
+    vx_max: 2.0 # [m/s] V31 forward/backward speed limit
+    spin_yaw_rate_rpm: 150.0 # [rpm] V31 spin target (policy_yaw_limit is 160 rpm)
     yaw_stick_rate: 3.141592653589793
     yaw_rate_max: 5.0
     following_velocity_kp: 10.0
@@ -57,7 +57,7 @@ rl_bridge:
   ros__parameters:
     rl_base: /wheel_leg/rl
     # ONNX converts the bridge's oldest-first history once.
-    rl_model_path: models/wheel_leg/V31_mid_14500.onnx
+    rl_model_path: models/wheel_leg/V31_coupled_real2sim_24999.onnx
     policy_rate: 50.0
     history_length: 5
     max_action_age: 0.06
@@ -69,8 +69,8 @@ rl_bridge:
       rmcs_history_order: "oldest_first"
       training_history_order: "newest_first"
       rmcs_training_profile: "foundation-jump-v31"
-      wheelbipe_deployment_contract_sha256: "dd01ec9fdbdfedd2b9231c021bc9593482dde321eed89f1c2ad99178f1ef4581"
-      rmcs_checkpoint_sha256: "f9dcf5e2c2bc1c4727ae7028cf046077321203f622ef57ed8594d95b02f2128d"
+      wheelbipe_deployment_contract_sha256: "2d59219a5a4956700026cb462628a4072e5b1b4a29839a79537417cd745e38fe"
+      rmcs_checkpoint_sha256: "f593cce4ab352ce7a9eb5cbc968d668248d781e0c236c932c73794a99274ca16"
       pilot: "true"
       policy_hz: "50"
       rmcs_obs_normalization: "none"
@@ -141,6 +141,8 @@ wheel_leg_controller:
     # Keep proven 60/2.0 recovery PD for 23 kg self-righting; RL takes over at 40/45.
     recovery_use_policy_leg_pd: false
     jump_apex: 0.50
+    jump_min_apex: 0.42
+    jump_max_apex: 0.54
     jump_request_duration: 1.8
     jump_exit_on_landing: true
     jump_landing_settle_s: 0.18
@@ -437,6 +439,8 @@ value_collector:
       - /wheel_leg/right_wheel/control_torque
       - /wheel_leg/right_wheel/feedback_steady_ns
       - /chassis/buffercap/voltage
+      - /chassis/tof/chassis_height/distance
+      - /chassis/tof/front_height/distance
       # AirTuck phase 0 idle, 1 push, 2 candidate, 3 ramp, 4 hold, 5 release, 6 stopped.
       # Exit 0 none, 1 complete, 2 load, 3 invalid, 4 timeout, 5 recovery, 6 readiness.
       # Times in seconds from jump request or durations. Pairs are left/right, torque in Nm.

@@ -113,8 +113,8 @@ private:
             , gimbal_bullet_feeder_(wheel_leg, command, "/gimbal/bullet_feeder")
             , supercap_(wheel_leg, command)
             , buffercap_(wheel_leg)
-            , left_tof_(wheel_leg, "/chassis/tof/left")
-            , right_tof_(wheel_leg, "/chassis/tof/right")
+            , front_height_tof_(wheel_leg, "/chassis/tof/front_height")
+            , chassis_height_tof_(wheel_leg, "/chassis/tof/chassis_height")
             , bmi088_(
                   device::Bmi088Ekf::Config{
                       .body_to_sensor = chassis_body_to_sensor(),
@@ -181,8 +181,8 @@ private:
             // External 27:1 feeder reducer.
             gimbal_bullet_feeder_.configure(
                 DjiMotor::Config{DjiMotor::Type::kM3508, 3}.set_reduction_ratio(27.));
-            left_tof_.configure(Tof::Config{}.set_id(5));
-            right_tof_.configure(Tof::Config{}.set_id(6));
+            front_height_tof_.configure(Tof::Config{}.set_id(5));
+            chassis_height_tof_.configure(Tof::Config{}.set_id(6));
 
             wheel_leg.register_output(
                 "/wheel_leg/imu/quaternion", imu_quaternion_, Eigen::Quaterniond::Identity());
@@ -261,8 +261,8 @@ private:
             gimbal_bullet_feeder_.update_status();
             supercap_.update_status();
             buffercap_.update_status();
-            left_tof_.update_status();
-            right_tof_.update_status();
+            front_height_tof_.update_status();
+            chassis_height_tof_.update_status();
             // RemoteControl disables the timeout of a lone DR16; re-enable it before each update
             // so a lost remote still resets the chassis.
             dr16_.set_timeout_enabled(true);
@@ -520,10 +520,10 @@ private:
                 } else if (can_id == chassis_right_hip_motor_.master_id()) {
                     feedback_.tick(4);
                     store_motor_status(chassis_right_hip_motor_, data.can_data, 2);
-                } else if (can_id == left_tof_.recv_id()) {
-                    left_tof_.store_status(data.can_data);
-                } else if (can_id == right_tof_.recv_id()) {
-                    right_tof_.store_status(data.can_data);
+                } else if (can_id == front_height_tof_.recv_id()) {
+                    front_height_tof_.store_status(data.can_data);
+                } else if (can_id == chassis_height_tof_.recv_id()) {
+                    chassis_height_tof_.store_status(data.can_data);
                 }
                 monitor_.tick("Chassis::Can1", can_id);
             } else if (can == Spec::kCans.kCan2) {
@@ -621,7 +621,7 @@ private:
         device::DjiMotor gimbal_bullet_feeder_;
         device::Supercap supercap_;
         device::Buffercap buffercap_;
-        device::Tof left_tof_, right_tof_;
+        device::Tof front_height_tof_, chassis_height_tof_;
         device::Dr16 dr16_;
 
         device::Bmi088Ekf bmi088_;
