@@ -22,7 +22,7 @@ rmcs_executor:
 
       # - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
       # - rmcs::RealSenseCapturerComponent -> realsense_capturer
-      # - rmcs::AutoMineComponent -> auto_mine_component
+      # - rmcs::VisualMiningComponent -> auto_mine_component
 
       # - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
 

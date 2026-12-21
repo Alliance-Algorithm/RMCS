@@ -171,15 +171,19 @@ private:
     void gimbal_calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             get_logger(), ".joint_1=%f,.joint_2=%f,.joint_3=%f,.joint_4=%f,.joint_5=%f,.joint_6=%f",
-            armboard_.joint[0].get_angle(), encoderboard_.joint2_encoder.get_angle(),
-            armboard_.joint[2].get_angle(), armboard_.joint[3].get_angle(),
-            armboard_.joint[4].get_angle(), armboard_.joint[5].get_angle());
+            armboard_.joint[0].angle(), encoderboard_.joint2_encoder.get_angle(),
+            armboard_.joint[2].angle(), armboard_.joint[3].angle(),
+            armboard_.joint[4].angle(), armboard_.joint[5].angle());
 
         RCLCPP_INFO(
-            get_logger(), ".joint_1=%d,.joint_2=%d,.joint_3=%d,.joint_4=%d,.joint_5=%d,.joint_6=%d",
-            armboard_.joint[0].get_raw_angle(), encoderboard_.joint2_encoder.get_raw_angle(),
-            armboard_.joint[2].get_raw_angle(), armboard_.joint[3].get_raw_angle(),
-            armboard_.joint[4].get_raw_angle(), armboard_.joint[5].get_raw_angle());
+            get_logger(),
+            ".joint_1=%lld,.joint_2=%d,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
+            static_cast<long long>(armboard_.joint[0].last_raw_angle()),
+            encoderboard_.joint2_encoder.get_raw_angle(),
+            static_cast<long long>(armboard_.joint[2].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[3].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[4].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[5].last_raw_angle()));
 
         RCLCPP_INFO(get_logger(), ".big_yaw=%d", rightboard_.big_yaw.get_raw_angle());
     }
@@ -240,32 +244,32 @@ private:
                 "/arm/gripper/calibration_done", gripper_calibration_done_signal_, false);
             using namespace device;
             image_pitch.configure(
-                LKMotorConfig{LKMotorType::MG4010E_i10V3}.reverse().set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG4010Ei10}.set_reversed().set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("image_pitch_zero_point").as_int())));
             gripper.configure(
-                LKMotorConfig{LKMotorType::MG4005_i10V2}
+                LkMotor::Config{LkMotor::Type::kMG4005i10V2}
                     .set_encoder_zero_point(
                         static_cast<uint16_t>(
                             engineer.get_parameter("gripper_zero_point").as_int()))
                     .enable_multi_turn_angle()
-                    .reverse());
+                    .set_reversed());
             joint[5].configure(
-                LKMotorConfig{LKMotorType::MHF6015}.reverse().set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMHF6015}.set_reversed().set_encoder_zero_point(
                     static_cast<uint16_t>(engineer.get_parameter("joint6_zero_point").as_int())));
             joint[4].configure(
-                LKMotorConfig{LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(
                     static_cast<uint16_t>(engineer.get_parameter("joint5_zero_point").as_int())));
             joint[3].configure(
-                LKMotorConfig{LKMotorType::MG4010E_i36V3}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG4010Ei36}.set_encoder_zero_point(
                     static_cast<int16_t>(engineer.get_parameter("joint4_zero_point").as_int())));
             joint[2].configure(
-                LKMotorConfig{LKMotorType::MG6012_i36}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG6012i36}.set_encoder_zero_point(
                     static_cast<int16_t>(engineer.get_parameter("joint3_zero_point").as_int())));
             joint[1].configure(
-                LKMotorConfig{LKMotorType::MF7015V210T}.reverse().set_gear_ratio(42.0));
+                LkMotor::Config{LkMotor::Type::kMF7015V210T}.set_reversed().set_gear_ratio(42.0));
             joint[0].configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}
-                    .reverse()
+                device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int16_t>(
                             engineer.get_parameter("joint1_zero_point").as_int())));
@@ -283,35 +287,36 @@ private:
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x145,
-                         .can_data = joint[4].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[4].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x144,
-                         .can_data = joint[3].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[3].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x148,
-                         .can_data = image_pitch.lk_zero_torque_command().as_bytes()});
+                         .can_data = image_pitch.generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x143,
-                         .can_data = joint[2].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[2].generate_disable_command().as_bytes()});
                 } else {
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x141,
-                         .can_data = joint[5].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[5].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan2,
-                        {.can_id = 0x147, .can_data = gripper.lk_zero_torque_command().as_bytes()});
+                        {.can_id = 0x147,
+                         .can_data = gripper.generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x142,
-                         .can_data = joint[1].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[1].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x141,
-                         .can_data = joint[0].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[0].generate_disable_command().as_bytes()});
                 }
             }
         }
@@ -597,14 +602,14 @@ private:
         }
 
         void update_arm_motors() {
-            joint[5].update();
-            joint[4].update();
-            joint[3].update();
-            joint[2].update();
-            joint[1].update();
-            joint[0].update();
-            gripper.update();
-            image_pitch.update();
+            joint[5].update_status();
+            joint[4].update_status();
+            joint[3].update_status();
+            joint[2].update_status();
+            joint[1].update_status();
+            joint[0].update_status();
+            gripper.update_status();
+            image_pitch.update_status();
         }
 
         void update_imu() {
@@ -679,9 +684,9 @@ private:
         }
 
     private:
-        device::LKMotor joint[6];
-        device::LKMotor gripper;
-        device::LKMotor image_pitch;
+        device::LkMotor joint[6];
+        device::LkMotor gripper;
+        device::LkMotor image_pitch;
         device::Dr16 dr16_;
 
         OutputInterface<double> yaw_imu_velocity;
@@ -815,8 +820,8 @@ private:
             Wheel_motors[1].configure(
                 device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
             Leg_Motor_lf.configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}
-                    .reverse()
+                device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<uint16_t>(
                             engineer.get_parameter("leg_lf_motor_zero_point").as_int())));
@@ -840,7 +845,7 @@ private:
             auto tx = board_->start_transmit();
             tx.can_transmit(
                 Spec::kCans.kCan0,
-                {.can_id = 0x141, .can_data = Leg_Motor_lf.lk_zero_torque_command().as_bytes()});
+                {.can_id = 0x141, .can_data = Leg_Motor_lf.generate_disable_command().as_bytes()});
             tx.can_transmit(
                 Spec::kCans.kCan1, {
                                        .can_id = 0x1FE,
@@ -898,7 +903,7 @@ private:
             for (auto& motor : Wheel_motors) {
                 motor.update();
             }
-            Leg_Motor_lf.update();
+            Leg_Motor_lf.update_status();
             Leg_Motor_lb.update();
             Leg_ecd_lb.update();
             power_meter.update();
@@ -1012,7 +1017,7 @@ private:
         device::DjiMotor Steering_motors[2];
         device::DjiMotor Wheel_motors[2];
         device::DjiMotor Omni_Motors;
-        device::LKMotor Leg_Motor_lf;
+        device::LkMotor Leg_Motor_lf;
         device::DjiMotor Leg_Motor_lb;
         device::Encoder Leg_ecd_lb;
         device::PowerMeter power_meter;
@@ -1081,7 +1086,7 @@ private:
                 device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
                     277.6));
             Leg_Motor_rf.configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}.set_encoder_zero_point(
+                device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}.set_encoder_zero_point(
                     static_cast<uint16_t>(
                         engineer.get_parameter("leg_rf_motor_zero_point").as_int())));
             Leg_ecd_rb.configure(
@@ -1104,7 +1109,7 @@ private:
             auto tx = board_->start_transmit();
             tx.can_transmit(
                 Spec::kCans.kCan0,
-                {.can_id = 0x141, .can_data = Leg_Motor_rf.lk_zero_torque_command().as_bytes()});
+                {.can_id = 0x141, .can_data = Leg_Motor_rf.generate_disable_command().as_bytes()});
             tx.can_transmit(
                 Spec::kCans.kCan1, {
                                        .can_id = 0x1FE,
@@ -1167,7 +1172,7 @@ private:
             for (auto& motor : Wheel_motors) {
                 motor.update();
             }
-            Leg_Motor_rf.update();
+            Leg_Motor_rf.update_status();
             Leg_Motor_rb.update();
             Leg_ecd_rb.update();
             big_yaw.update();
@@ -1323,7 +1328,7 @@ private:
         device::DjiMotor Wheel_motors[2];
         device::DjiMotor Omni_Motors;
         device::DjiMotor Leg_Motor_rb;
-        device::LKMotor Leg_Motor_rf;
+        device::LkMotor Leg_Motor_rf;
         device::Encoder Leg_ecd_rb;
         device::DMMotor big_yaw;
         std::array<ReceiveMissingWatchdog::Endpoint, 10> receive_watchdog_entries_{{

@@ -41,6 +41,9 @@
   <class type="rmcs_core::broadcaster::ValueBroadcaster" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
+  <class type="rmcs_core::broadcaster::TfBroadcaster" base_class_type="rmcs_executor::Component">
+    <description>Broadcasts fast_tf links to ROS /tf.</description>
+  </class>
   <class type="rmcs_core::hardware::cboard::Command" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
@@ -85,5 +88,23 @@
   </class>
   <class type="rmcs_core::controller::arm::G6618TestController" base_class_type="rmcs_executor::Component">
     <description>G6618 motor test controller.</description>
+  </class>
+  <class type="rmcs_core::controller::shooting::FrictionWheelController" base_class_type="rmcs_executor::Component">
+    <description>Friction wheel soft start/stop, jam and bullet-fired detection.</description>
+  </class>
+  <class type="rmcs_core::controller::shooting::BulletFeederController42mm" base_class_type="rmcs_executor::Component">
+    <description>42 mm feeder preload/compress/shoot cycle.</description>
+  </class>
+  <class type="rmcs_core::controller::shooting::GripperKnobController" base_class_type="rmcs_executor::Component">
+    <description>Gripper latch driven by the DR16 rotary knob.</description>
+  </class>
+  <class type="rmcs_core::referee::Status" base_class_type="rmcs_executor::Component">
+    <description>Referee protocol decoder.</description>
+  </class>
+  <class type="rmcs_core::controller::shooting::HeatController" base_class_type="rmcs_executor::Component">
+    <description>Heat allowance derived from referee cooling and heat limit.</description>
+  </class>
+  <class type="rmcs_core::controller::gimbal::GimbalPositionController" base_class_type="rmcs_executor::Component">
+    <description>Cascaded position/velocity servo for the two-axis launcher (yaw + pitch).</description>
   </class>
 </library>

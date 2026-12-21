@@ -63,17 +63,25 @@ private:
     void gimbal_calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             get_logger(), ".joint_1=%f,.joint_2=%f,.joint_3=%f,.joint_4=%f,.joint_5=%f,.joint_6=%f",
-            armboard_.joint[0].get_angle(), littleboard_.joint2_encoder_.get_angle(),
-            armboard_.joint[2].get_angle(), armboard_.joint[3].get_angle(),
-            armboard_.joint[4].get_angle(), armboard_.joint[5].get_angle());
+            armboard_.joint[0].angle(), littleboard_.joint2_encoder_.get_angle(),
+            armboard_.joint[2].angle(), armboard_.joint[3].angle(),
+            armboard_.joint[4].angle(), armboard_.joint[5].angle());
 
         RCLCPP_INFO(
-            get_logger(), ".joint_1=%d,.joint_2=%d,.joint_3=%d,.joint_4=%d,.joint_5=%d,.joint_6=%d",
-            armboard_.joint[0].get_raw_angle(), littleboard_.joint2_encoder_.get_raw_angle(),
-            armboard_.joint[2].get_raw_angle(), armboard_.joint[3].get_raw_angle(),
-            armboard_.joint[4].get_raw_angle(), armboard_.joint[5].get_raw_angle());
-        RCLCPP_INFO(get_logger(), "image:%d", armboard_.image_pitch.get_raw_angle());
-        RCLCPP_INFO(get_logger(), "big_yaw:%d", littleboard_.big_yaw.get_raw_angle());
+            get_logger(),
+            ".joint_1=%lld,.joint_2=%d,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
+            static_cast<long long>(armboard_.joint[0].last_raw_angle()),
+            littleboard_.joint2_encoder_.get_raw_angle(),
+            static_cast<long long>(armboard_.joint[2].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[3].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[4].last_raw_angle()),
+            static_cast<long long>(armboard_.joint[5].last_raw_angle()));
+        RCLCPP_INFO(
+            get_logger(), "image:%lld",
+            static_cast<long long>(armboard_.image_pitch.last_raw_angle()));
+        RCLCPP_INFO(
+            get_logger(), "big_yaw:%lld",
+            static_cast<long long>(littleboard_.big_yaw.last_raw_angle()));
         RCLCPP_INFO(get_logger(), "pitch:%f", *armboard_.pitch_imu_angle);
     }
 
@@ -110,32 +118,32 @@ private:
             , bmi088_(1000, 0.2, 0) {
             using namespace device;
             image_pitch.configure(
-                LKMotorConfig{LKMotorType::MG4010E_i10V3}.reverse().set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG4010Ei10}.set_reversed().set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("image_pitch_zero_point").as_int())));
             gripper.configure(
-                LKMotorConfig{LKMotorType::MG4005_i10V2}
-                    .reverse()
+                LkMotor::Config{LkMotor::Type::kMG4005i10V2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_encoder_zero_point(
                         static_cast<uint16_t>(
                             engineer.get_parameter("gripper_zero_point").as_int())));
             joint[5].configure(
-                LKMotorConfig{LKMotorType::MHF6015}.reverse().set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMHF6015}.set_reversed().set_encoder_zero_point(
                     static_cast<uint16_t>(engineer.get_parameter("joint6_zero_point").as_int())));
             joint[4].configure(
-                LKMotorConfig{LKMotorType::MG5010E_i10V3}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(
                     static_cast<uint16_t>(engineer.get_parameter("joint5_zero_point").as_int())));
             joint[3].configure(
-                LKMotorConfig{LKMotorType::MG4010E_i36V3}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG4010Ei36}.set_encoder_zero_point(
                     static_cast<int16_t>(engineer.get_parameter("joint4_zero_point").as_int())));
             joint[2].configure(
-                LKMotorConfig{LKMotorType::MG6012_i36}.set_encoder_zero_point(
+                LkMotor::Config{LkMotor::Type::kMG6012i36}.set_encoder_zero_point(
                     static_cast<int16_t>(engineer.get_parameter("joint3_zero_point").as_int())));
             joint[1].configure(
-                LKMotorConfig{LKMotorType::MF7015V210T}.reverse().set_gear_ratio(42.0));
+                LkMotor::Config{LkMotor::Type::kMF7015V210T}.set_reversed().set_gear_ratio(42.0));
             joint[0].configure(
-                device::LKMotorConfig{device::LKMotorType::MG5010E_i36V3}
-                    .reverse()
+                device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int16_t>(
                             engineer.get_parameter("joint1_zero_point").as_int())));
@@ -161,35 +169,36 @@ private:
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x145,
-                         .can_data = joint[4].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[4].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x144,
-                         .can_data = joint[3].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[3].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x148,
-                         .can_data = image_pitch.lk_zero_torque_command().as_bytes()});
+                         .can_data = image_pitch.generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x143,
-                         .can_data = joint[2].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[2].generate_disable_command().as_bytes()});
                 } else {
                     tx.can_transmit(
                         Spec::kCans.kCan2,
                         {.can_id = 0x141,
-                         .can_data = joint[5].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[5].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan2,
-                        {.can_id = 0x147, .can_data = gripper.lk_zero_torque_command().as_bytes()});
+                        {.can_id = 0x147,
+                         .can_data = gripper.generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x142,
-                         .can_data = joint[1].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[1].generate_disable_command().as_bytes()});
                     tx.can_transmit(
                         Spec::kCans.kCan1,
                         {.can_id = 0x141,
-                         .can_data = joint[0].lk_zero_torque_command().as_bytes()});
+                         .can_data = joint[0].generate_disable_command().as_bytes()});
                 }
             }
         }
@@ -446,14 +455,14 @@ private:
         }
 
         void update_arm_motors() {
-            joint[5].update();
-            joint[4].update();
-            joint[3].update();
-            joint[2].update();
-            joint[1].update();
-            joint[0].update();
-            gripper.update();
-            image_pitch.update();
+            joint[5].update_status();
+            joint[4].update_status();
+            joint[3].update_status();
+            joint[2].update_status();
+            joint[1].update_status();
+            joint[0].update_status();
+            gripper.update_status();
+            image_pitch.update_status();
         }
 
         void update_imu() {
@@ -511,9 +520,9 @@ private:
         }
 
     private:
-        device::LKMotor joint[6];
-        device::LKMotor gripper;
-        device::LKMotor image_pitch;
+        device::LkMotor joint[6];
+        device::LkMotor gripper;
+        device::LkMotor image_pitch;
         device::Bmi088 bmi088_;
 
         OutputInterface<double> yaw_imu_velocity;
@@ -608,8 +617,8 @@ private:
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(19.));
             big_yaw.configure(
-                device::LKMotorConfig{device::LKMotorType::MG8010E_i36}
-                    .reverse()
+                device::LkMotor::Config{device::LkMotor::Type::kMG8010Ei36}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(engineer.get_parameter("big_yaw_zero_point").as_int())));
             joint2_encoder_.configure(
@@ -700,7 +709,7 @@ private:
             tx.can_transmit(
                 Spec::kCans.kCan3, {
                                        .can_id = 0x142,
-                                       .can_data = big_yaw.lk_zero_torque_command().as_bytes(),
+                                       .can_data = big_yaw.generate_disable_command().as_bytes(),
                                    });
         }
         void update() {
@@ -716,7 +725,7 @@ private:
             for (auto& motor : Lift_motors) {
                 motor.update();
             }
-            big_yaw.update();
+            big_yaw.update_status();
             joint2_encoder_.update();
             power_meter.update();
             dr16_.update_status();
@@ -937,7 +946,7 @@ private:
         device::DjiMotor Track_motors[2];
         device::DjiMotor Lift_motors[2];
         device::PowerMeter power_meter;
-        device::LKMotor big_yaw;
+        device::LkMotor big_yaw;
 
         device::Encoder joint2_encoder_;
 

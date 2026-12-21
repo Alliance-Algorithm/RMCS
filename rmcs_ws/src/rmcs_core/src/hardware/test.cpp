@@ -104,7 +104,7 @@ private:
                 device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
                     27.));
             dm_.configure(device::DMMotorConfig{device::DMMotorType::DM8009}.reverse());
-            lk_.configure(device::LKMotorConfig{device::LKMotorType::MG5010E_i10V3}.reverse());
+            lk_.configure(device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei10}.set_reversed());
 
             heavy.register_output("yaw_imu_velocity", yaw_imu_velocity, NAN);
             heavy.register_output("yaw_imu_angle", yaw_imu_angle, NAN);
@@ -201,7 +201,7 @@ private:
                         pid_controller_[3].update(target - test_motor_[3].get_velocity());
                     *control_torque_dm_ = pid_controller_[4].update(target - dm_.get_velocity());
                     *control_torque_lk_ =
-                        pid_controller_[4].update(20 * target - lk_.get_velocity());
+                        pid_controller_[4].update(20 * target - lk_.velocity());
                 } else if (dr16_.switch_right() == rmcs_msgs::Switch::UP) {
                     double target = 6.0;
                     *control_torque_[0] =
@@ -214,7 +214,7 @@ private:
                         pid_controller_[3].update(target - test_motor_[3].get_velocity());
                     *control_torque_dm_ = pid_controller_[4].update(target - dm_.get_velocity());
                     *control_torque_lk_ =
-                        pid_controller_[5].update(20 * target - lk_.get_velocity());
+                        pid_controller_[5].update(20 * target - lk_.velocity());
                 }
             }
 
@@ -225,14 +225,14 @@ private:
                     "torque:%lf\ndm_motor_torque:%lf\nlk_motor_torque:%lf",
                     test_motor_[0].get_torque(), test_motor_[1].get_torque(),
                     test_motor_[2].get_torque(), test_motor_[3].get_torque(), dm_.get_torque(),
-                    lk_.get_torque());
+                    lk_.torque());
                 RCLCPP_INFO(
                     this->get_logger(),
                     "motor[0]_velocity:%lf\nmotor[1]_velocity:%lf\nmotor[2]_velocity:%lf\nmotor[3]_"
                     "velocity:%lf\ndm_motor_velocity:%lf\nlk_motor_velocity:%lf",
                     test_motor_[0].get_velocity(), test_motor_[1].get_velocity(),
                     test_motor_[2].get_velocity(), test_motor_[3].get_velocity(),
-                    dm_.get_velocity(), lk_.get_velocity());
+                    dm_.get_velocity(), lk_.velocity());
                 motor_watchdog_.reset(1000);
             }
         }
@@ -268,7 +268,7 @@ private:
             for (auto& motor : test_motor_)
                 motor.update();
             dm_.update();
-            lk_.update();
+            lk_.update_status();
         }
 
     protected:
@@ -316,7 +316,7 @@ private:
 
         device::DjiMotor test_motor_[4];
         device::DMMotor dm_;
-        device::LKMotor lk_;
+        device::LkMotor lk_;
         rmcs_utility::TickTimer motor_watchdog_;
         controller::pid::PidCalculator pid_controller_[6];
 

@@ -37,7 +37,7 @@ rmcs_executor:
       - rmcs_core::controller::pid::PidController -> leg_rb_velocity_pid_controller
 
       # - rmcs::RealSenseCapturerComponent -> realsense_capturer
-      - rmcs::AutoMineComponent -> auto_mine_component
+      - rmcs::VisualMiningComponent -> auto_mine_component
 
       - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster
 engineer_hardware:

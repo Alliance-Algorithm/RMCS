@@ -1,8 +1,11 @@
 #include <rclcpp/node.hpp>
 #include <rclcpp/parameter_event_handler.hpp>
 #include <rmcs_executor/component.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/header.hpp>
+#include <std_msgs/msg/int32.hpp>
+#include <std_msgs/msg/int64.hpp>
 
 namespace rmcs_core::broadcaster {
 
@@ -27,6 +30,15 @@ public:
                 forward_units_.emplace(
                     name,
                     std::make_unique<ForwardUnit<double, std_msgs::msg::Float64>>(this, name));
+            } else if (output.type.get() == typeid(bool)) {
+                forward_units_.emplace(
+                    name, std::make_unique<ForwardUnit<bool, std_msgs::msg::Bool>>(this, name));
+            } else if (output.type.get() == typeid(int)) {
+                forward_units_.emplace(
+                    name, std::make_unique<ForwardUnit<int, std_msgs::msg::Int32>>(this, name));
+            } else if (output.type.get() == typeid(int64_t)) {
+                forward_units_.emplace(
+                    name, std::make_unique<ForwardUnit<int64_t, std_msgs::msg::Int64>>(this, name));
             }
         }
         std::vector<std::string> forward_list;
