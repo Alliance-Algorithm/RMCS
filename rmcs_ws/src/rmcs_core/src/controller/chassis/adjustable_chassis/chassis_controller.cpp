@@ -29,13 +29,13 @@ class AdjustableChassisController final
     static constexpr double unrestricted_power = std::numeric_limits<float>::max();
     // Angle offset used when seeking a lift limit.
     static constexpr double lift_homing_lead = 0.75;
-    static constexpr std::size_t master_lift_count = 4;
+    static constexpr std::size_t lift_count = 4;
     static constexpr std::array lift_prefixes{
-        "/chassis/lift/master_left_front", "/chassis/lift/master_left_back",
-        "/chassis/lift/master_right_back", "/chassis/lift/master_right_front"};
+        "/chassis/lift/left_front", "/chassis/lift/left_back",
+        "/chassis/lift/right_back", "/chassis/lift/right_front"};
 
     enum class LiftState { idle, homing, calibrated, fault };
-    enum class LiftMode { inactive, extend, retract_front, retract_front_and_slave, retract_all };
+    enum class LiftMode { inactive, extend, retract_front, retract_all };
 
     struct LiftJoint {
         InputInterface<double> angle, velocity, torque;
@@ -112,7 +112,7 @@ private:
         if (left == Switch::MIDDLE && right == Switch::UP)
             return LiftMode::retract_front;
         if (left == Switch::UP && right == Switch::UP)
-            return LiftMode::retract_front_and_slave;
+            return LiftMode::retract_front;
         if (left == Switch::UP && right == Switch::MIDDLE)
             return LiftMode::retract_all;
         return LiftMode::inactive;
@@ -129,17 +129,15 @@ private:
         lift_stall_time_ = get_parameter("lift.stall_time").as_double();
         lift_position_tolerance_ = get_parameter("lift.position_tolerance").as_double();
         front_retract_travel_ = get_parameter_or("lift.front_retract_travel", 0.0);
-        slave_retract_travel_ = get_parameter_or("lift.slave_retract_travel", 0.0);
 
         const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
         const auto valid_direction = [](double v) { return v == 1.0 || v == -1.0 || v == 0.0; };
-        if ((directions.size() != master_lift_count && directions.size() != lifts_.size())
+        if (directions.size() != lifts_.size()
             || !std::all_of(directions.begin(), directions.end(), valid_direction)
             || std::all_of(directions.begin(), directions.end(), [](double v) { return v == 0.0; })
             || !positive(lift_position_tolerance_) || !positive(lift_stall_torque_)
             || !positive(lift_stall_speed_) || !positive(lift_stall_time_)
-            || !std::isfinite(front_retract_travel_) || front_retract_travel_ < 0.0
-            || !std::isfinite(slave_retract_travel_) || slave_retract_travel_ < 0.0) {
+            || !std::isfinite(front_retract_travel_) || front_retract_travel_ < 0.0) {
             throw std::invalid_argument("Invalid lift limits or directions");
         }
 
@@ -211,22 +209,15 @@ private:
             lift_state_ = LiftState::calibrated;
             RCLCPP_INFO(
                 get_logger(),
-                "Lift zeros (master LF, LB, RB, RF, slave L, R; nan means disabled): "
-                "%.4f, %.4f, %.4f, %.4f, %.4f, %.4f rad",
-                lifts_[0].zero, lifts_[1].zero, lifts_[2].zero, lifts_[3].zero, lifts_[4].zero,
-                lifts_[5].zero);
+                "Lift zeros (LF, LB, RB, RF; nan means disabled): %.4f, %.4f, %.4f, %.4f rad",
+                lifts_[0].zero, lifts_[1].zero, lifts_[2].zero, lifts_[3].zero);
         }
     }
 
     void update_calibrated_lift(LiftMode mode, Clock::time_point now) {
         const double front_travel = mode == LiftMode::extend ? 0.0 : front_retract_travel_;
         const double back_travel = mode == LiftMode::retract_all ? front_retract_travel_ : 0.0;
-        const double slave_travel =
-            (mode == LiftMode::retract_front_and_slave || mode == LiftMode::retract_all)
-                ? slave_retract_travel_
-                : 0.0;
-        const std::array travel{front_travel, back_travel,  back_travel,
-                                front_travel, slave_travel, slave_travel};
+        const std::array travel{front_travel, back_travel, back_travel, front_travel};
 
         std::array<double, lift_prefixes.size()> targets{};
         bool hold_lifts = false;
@@ -280,7 +271,7 @@ private:
             }
         }
 
-        for (std::size_t i = 0; i < master_lift_count; ++i) {
+        for (std::size_t i = 0; i < lift_count; ++i) {
             const auto& lift = lifts_[i];
             (*master_lift_retracting_)[i] = lift.direction != 0.0 && travel[i] > 0.0
                                          && !lift.stalled_target && *lift.target == targets[i];
@@ -337,10 +328,10 @@ private:
     InputInterface<Switch> switch_left_, switch_right_;
     OutputInterface<rmcs_description::BaseLink::DirectionVector> control_velocity_;
     OutputInterface<double> control_power_limit_;
-    OutputInterface<std::array<bool, master_lift_count>> master_lift_retracting_;
+    OutputInterface<std::array<bool, lift_count>> master_lift_retracting_;
 
     std::array<LiftJoint, lift_prefixes.size()> lifts_;
-    double front_retract_travel_ = 0.0, slave_retract_travel_ = 0.0;
+    double front_retract_travel_ = 0.0;
     double lift_position_tolerance_ = 0.0;
     double lift_stall_torque_ = 0.0, lift_stall_speed_ = 0.0, lift_stall_time_ = 0.0;
     LiftState lift_state_ = LiftState::idle;

@@ -15,7 +15,7 @@ rmcs_executor:
     components:
       - rmcs_core::hardware::Tank -> tank
 
-      - rmcs_core::controller::chassis::AdjustableChassisController -> adjustable_chassis_controller
+      - rmcs_core::controller::chassis::TestChassisController -> adjustable_chassis_controller
       - rmcs_core::controller::chassis::SteeringWheelController -> steering_wheel_controller
       - rmcs_core::controller::chassis::TankStabilizingController -> tank_stabilizing_controller
 
@@ -39,7 +39,7 @@ rmcs_executor:
       - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
       - rmcs::AutoAimComponent -> auto_aim_component
 
-      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster      
+      # - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster      
       # 需要用 RViz / Foxglove 看最小 TF 树（yaw_link -> pitch_link -> odom_imu）时取消注释
       # - rmcs_core::broadcaster::TfBroadcaster -> tf_broadcaster
 
@@ -63,9 +63,6 @@ tank:
 
     yaw_encoder_zero_point: 34640
     pitch_encoder_zero_point: 6072
-
-    # Lite 板 IMU 相对 PitchLink 的安装姿态 [roll, pitch, yaw]（弧度，内旋 ZYX）
-    # 基准 PitchLink：+X 枪口前向，+Y 左侧，+Z 上方；标定确认各轴角速度正负一致后再开启 IMU 速度环
     imu_rpy: [0.0, 0.0, 3.1415926]
 
     # 切换到 MIT 模式后需在此调整 PID 参数
@@ -76,24 +73,18 @@ tank:
 
 adjustable_chassis_controller:
   ros__parameters:
-    # Arm with both switches down and the driving axes centered.
-    # Both middle extends the lifts. Left middle and right up retracts the front lifts.
-    # Both up also retracts the slave lifts. Left up and right middle also retracts the rear lifts.
     lift:
       enabled: true
-      # Master LF, LB, RB, RF, then slave L, R. Use 0.0 until the down direction is known.
-      down_directions: [-1.0, 1.0, -1.0, 1.0, 1.0, -1.0]
+      # LF, LB, RB, RF. Use 0.0 until the down direction is known.
+      down_directions: [-1.0, 1.0, -1.0, 1.0]
       stall_torque: 1.8       # N*m, measured feedback threshold for each lift
       stall_speed: 0.05       # shaft rad/s
       stall_time: 0.15        # s of low speed and high torque
       position_tolerance: 0.3  # shaft rad
       front_retract_travel: 12.5  # shaft rad from the lower limit for both front and rear lifts
-      slave_retract_travel: 12.50  # shaft rad from the lower limit
 
 steering_wheel_controller:
   ros__parameters:
-    steering_angle_kp: 30.0
-    steering_velocity_kp: 0.15
     mess: 35.0
     moment_of_inertia: 2.0
     vehicle_radius: 0.3238
@@ -116,20 +107,8 @@ tank_stabilizing_controller:
     master_vel_kp: 1.8
     master_vel_ki: 0.0
     master_vel_kd: 0.0
-    # Set both signed torque limits (N*m) before enabling the active-wheel lift.
     master_vel_output_min: -8.0
     master_vel_output_max: 8.0
-
-    slave_pos_kp: 25.0
-    slave_pos_ki: 0.0
-    slave_pos_kd: 0.0
-    slave_pos_output_min: -6.0  # shaft rad/s
-    slave_pos_output_max: 6.0   # shaft rad/s
-    slave_vel_kp: 1.0
-    slave_vel_ki: 0.0
-    slave_vel_kd: 0.0
-    slave_vel_output_min: -6.0  # N*m
-    slave_vel_output_max: 6.0   # N*m
 
 arm_config:
   ros__parameters:
@@ -441,53 +420,53 @@ auto_aim_component:
 value_broadcaster:
   ros__parameters:
     forward_list:
-      # 三个摩擦轮：速度 + 力矩
-      - /shooting/friction_motor/upper/velocity
-      - /shooting/friction_motor/upper/torque
-      - /shooting/friction_motor/left/velocity
-      - /shooting/friction_motor/left/torque
-      - /shooting/friction_motor/right/velocity
-      - /shooting/friction_motor/right/torque
-      # 摩擦轮状态
-      - /gimbal/friction_ready
-      - /gimbal/friction_jammed
-      # 拨弹：角度 + 速度 + 力矩 + 指令力矩
-      - /gimbal/bullet_feeder/angle
-      - /gimbal/bullet_feeder/velocity
-      - /gimbal/bullet_feeder/torque
-      - /gimbal/bullet_feeder/control_torque
-      # 标定与联调常用观察量（不需要时可按需注释以减少话题开销）
-      - /gimbal/yaw/velocity_imu
-      - /gimbal/pitch/velocity_imu
-      - /gimbal/shooting_yaw/raw_angle
-      - /gimbal/shooting_pitch/raw_angle
-      - /gimbal/shooting_yaw/angle
-      - /gimbal/shooting_pitch/angle
-      - /gimbal/shooting_yaw/control_angle
-      - /gimbal/shooting_pitch/control_angle
-      - /auto_aim/should_control
-      - /auto_aim/should_shoot
-      - "/arm/joint_2/theta"
-      - "/arm/joint_3/theta"
-      - "/arm/joint_4/theta"
-      - "/arm/joint_5/theta"
-      - "/arm/joint_6/theta"
-      - "/arm/joint_7/theta"
-      - "/arm/joint_2/target_theta"
-      - "/arm/joint_3/target_theta"
-      - "/arm/joint_4/target_theta"
-      - "/arm/joint_5/target_theta"
-      - "/arm/joint_6/target_theta"
-      - "/arm/joint_7/target_theta"
-      - "/arm/joint_2/motor/torque"
-      - "/arm/joint_3/motor/torque"
-      - "/arm/joint_4/motor/torque"
-      - "/arm/joint_5/motor/torque"
-      - "/arm/joint_6/motor/torque"
-      - "/arm/joint_7/motor/torque"
-      - "/arm/joint_2/motor/control_torque"
-      - "/arm/joint_3/motor/control_torque"
-      - "/arm/joint_4/motor/control_torque"
-      - "/arm/joint_5/motor/control_torque"
-      - "/arm/joint_6/motor/control_torque"
-      - "/arm/joint_7/motor/control_torque"
+      # # 三个摩擦轮：速度 + 力矩
+      # - /shooting/friction_motor/upper/velocity
+      # - /shooting/friction_motor/upper/torque
+      # - /shooting/friction_motor/left/velocity
+      # - /shooting/friction_motor/left/torque
+      # - /shooting/friction_motor/right/velocity
+      # - /shooting/friction_motor/right/torque
+      # # 摩擦轮状态
+      # - /gimbal/friction_ready
+      # - /gimbal/friction_jammed
+      # # 拨弹：角度 + 速度 + 力矩 + 指令力矩
+      # - /gimbal/bullet_feeder/angle
+      # - /gimbal/bullet_feeder/velocity
+      # - /gimbal/bullet_feeder/torque
+      # - /gimbal/bullet_feeder/control_torque
+      # # 标定与联调常用观察量（不需要时可按需注释以减少话题开销）
+      # - /gimbal/yaw/velocity_imu
+      # - /gimbal/pitch/velocity_imu
+      # - /gimbal/shooting_yaw/raw_angle
+      # - /gimbal/shooting_pitch/raw_angle
+      # - /gimbal/shooting_yaw/angle
+      # - /gimbal/shooting_pitch/angle
+      # - /gimbal/shooting_yaw/control_angle
+      # - /gimbal/shooting_pitch/control_angle
+      # - /auto_aim/should_control
+      # - /auto_aim/should_shoot
+      # - "/arm/joint_2/theta"
+      # - "/arm/joint_3/theta"
+      # - "/arm/joint_4/theta"
+      # - "/arm/joint_5/theta"
+      # - "/arm/joint_6/theta"
+      # - "/arm/joint_7/theta"
+      # - "/arm/joint_2/target_theta"
+      # - "/arm/joint_3/target_theta"
+      # - "/arm/joint_4/target_theta"
+      # - "/arm/joint_5/target_theta"
+      # - "/arm/joint_6/target_theta"
+      # - "/arm/joint_7/target_theta"
+      # - "/arm/joint_2/motor/torque"
+      # - "/arm/joint_3/motor/torque"
+      # - "/arm/joint_4/motor/torque"
+      # - "/arm/joint_5/motor/torque"
+      # - "/arm/joint_6/motor/torque"
+      # - "/arm/joint_7/motor/torque"
+      # - "/arm/joint_2/motor/control_torque"
+      # - "/arm/joint_3/motor/control_torque"
+      # - "/arm/joint_4/motor/control_torque"
+      # - "/arm/joint_5/motor/control_torque"
+      # - "/arm/joint_6/motor/control_torque"
+      # - "/arm/joint_7/motor/control_torque"

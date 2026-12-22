@@ -83,6 +83,9 @@
   <class type="rmcs_core::controller::chassis::AdjustableChassisController" base_class_type="rmcs_executor::Component">
     <description>Operator input and manual stair sequence for the adjustable tank chassis.</description>
   </class>
+  <class type="rmcs_core::controller::chassis::TestChassisController" base_class_type="rmcs_executor::Component">
+    <description>Test chassis controller for the adjustable tank chassis.</description>
+  </class>
   <class type="rmcs_core::controller::chassis::SteeringWheelController" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>

@@ -1,7 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -115,7 +113,7 @@ private:
         friend class Tank;
 
         explicit ChassisBoard(
-            Tank& tank, [[maybe_unused]] TankCommand& tank_command,
+            Tank& tank, TankCommand& tank_command,
             const std::string& serial_filter)
             : rclcpp::Node{"chassis_board"}
             , bmi088_(1000, 0.2, 0)

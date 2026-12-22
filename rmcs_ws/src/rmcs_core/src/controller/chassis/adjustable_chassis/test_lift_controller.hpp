@@ -43,17 +43,10 @@ public:
         Angles angle{};
         Angles velocity{};
         Angles torque{};
-
-        std::array<bool, 4> feedback_valid{};
-        std::array<bool, 4> zero_applied{}; // 硬件在清零成功后持续置位
     };
 
     struct Output {
         Angles target_angle = no_targets;
-
-        std::array<bool, 4> zero_request{};
-        std::array<double, 2> slave_target_angle{nan_, nan_};
-
         bool homing_complete = false;
     };
 
@@ -83,8 +76,6 @@ public:
         state_ = state;
         last_targets_ = no_targets;
         blocked_since_ = {};
-        if (state == State::DISABLED)
-            waiting_for_zero_ = {false, false, false, false};
     }
 
     // 同一档位每拍调用都可以，已开始的自动流程继续执行。
@@ -151,8 +142,8 @@ private:
         for (std::size_t i = 0; i < last_targets_.size(); ++i) {
             if (config_.down_directions[i] == 0.0)
                 continue;
-            if (!input.feedback_valid[i] || !std::isfinite(input.angle[i])
-                || !std::isfinite(input.velocity[i]) || !std::isfinite(input.torque[i]))
+            if (!std::isfinite(input.angle[i]) || !std::isfinite(input.velocity[i])
+                || !std::isfinite(input.torque[i]))
                 return false;
         }
         return true;
@@ -174,17 +165,19 @@ private:
         bool all_homed = true;
         for (std::size_t i = 0; i < last_targets_.size(); ++i) {
             const double direction = config_.down_directions[i];
-            if (direction == 0.0 || input.zero_applied[i])
+            if (direction == 0.0)
                 continue;
+            if (std::isfinite(zeros_[i])) {
+                output.target_angle[i] = zeros_[i];
+                continue;
+            }
 
             all_homed = false;
-            if (waiting_for_zero_[i])
-                continue;
 
             // 找零没有已知目标位置，发出收缩指令后直接检测持续堵转。
             if (std::isfinite(last_targets_[i]) && is_stalled(i, input, now)) {
-                output.zero_request[i] = true;
-                waiting_for_zero_[i] = true;
+                zeros_[i] = input.angle[i];
+                output.target_angle[i] = zeros_[i];
                 blocked_since_[i].reset();
             } else {
                 output.target_angle[i] = input.angle[i] - direction * config_.homing_step;
@@ -248,7 +241,7 @@ private:
         for (std::size_t i = 0; i < targets.size(); ++i) {
             const double direction = config_.down_directions[i];
             if (direction != 0.0)
-                targets[i] = direction * config_.max_extension_angle * ratios[i];
+                targets[i] = zeros_[i] + direction * config_.max_extension_angle * ratios[i];
         }
         return targets;
     }
@@ -259,7 +252,7 @@ private:
     bool homed_ = false;
     Angles last_targets_ = no_targets;
     std::optional<Angles> hold_targets_;
-    std::array<bool, 4> waiting_for_zero_{};
+    Angles zeros_ = no_targets;
     std::array<std::optional<Clock::time_point>, 4> blocked_since_{};
 };
 
