@@ -80,8 +80,8 @@
   <class type="rmcs_core::controller::chassis::TankStabilizingController" base_class_type="rmcs_executor::Component">
     <description>Position and velocity torque control for the adjustable tank chassis lifts.</description>
   </class>
-  <class type="rmcs_core::controller::chassis::AdjustableChassisController" base_class_type="rmcs_executor::Component">
-    <description>Operator input and manual stair sequence for the adjustable tank chassis.</description>
+  <class type="rmcs_core::controller::chassis::TankChassisController" base_class_type="rmcs_executor::Component">
+    <description>Tank chassis controller.</description>
   </class>
   <class type="rmcs_core::controller::chassis::TestChassisController" base_class_type="rmcs_executor::Component">
     <description>Test chassis controller for the adjustable tank chassis.</description>
@@ -112,5 +112,8 @@
   </class>
   <class type="rmcs_core::controller::gimbal::GimbalPositionController" base_class_type="rmcs_executor::Component">
     <description>Cascaded position/velocity servo for the two-axis launcher (yaw + pitch).</description>
+  </class>
+  <class type="rmcs_core::controller::gimbal::TankGimbalController" base_class_type="rmcs_executor::Component">
+    <description>Standalone dual-yaw gimbal controller with IMU and Encoder modes for tank.</description>
   </class>
 </library>

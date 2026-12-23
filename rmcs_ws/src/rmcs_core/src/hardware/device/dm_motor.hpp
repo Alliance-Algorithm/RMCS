@@ -20,6 +20,7 @@
 
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
+#include <rmcs_utility/normalize_angle.hpp>
 
 namespace rmcs_core::hardware::device {
 using rmcs_executor::Component;
@@ -75,6 +76,7 @@ public:
 
         switch (config.motor_type) {
         case DMMotorType::DM8009:
+            PMAX = 12.5;
             VMAX = 25.0;
             TMAX = 40.0;
             break;
@@ -89,7 +91,7 @@ public:
             encoder_zero_point_ += (raw_angle_max_);
 
         raw_angle_to_angle_coefficient_ =
-            1.0 * reverse * 2 * std::numbers::pi / (raw_angle_max_ * gear_ratio_);
+            reverse * 2.0 * PMAX / (raw_angle_max_ * gear_ratio_);
         angle_to_raw_angle_coefficient_ = 1.0 / raw_angle_to_angle_coefficient_;
 
         raw_velocity_to_velocity_coefficient_ =
@@ -121,12 +123,9 @@ public:
 
         raw_angle_ = p_int;
 
-        int32_t angle = p_int - encoder_zero_point_;
-        if (angle < 0) // 没用的东西
-            angle += raw_angle_max_;
-        *angle_ = angle < raw_angle_max_ / 2
-                    ? raw_angle_to_angle_coefficient_ * angle
-                    : -2 * std::numbers::pi + raw_angle_to_angle_coefficient_ * angle;
+        const double delta_rad =
+            raw_angle_to_angle_coefficient_ * static_cast<double>(p_int - encoder_zero_point_);
+        *angle_ = rmcs_utility::normalize_angle(delta_rad);
         *velocity_ = uint_to_double(v_int, -VMAX, VMAX, 12);
         *torque_ = uint_to_double(t_int, -TMAX, TMAX, 12);
 
@@ -188,7 +187,7 @@ private:
     double raw_velocity_to_velocity_coefficient_, velocity_to_raw_velocity_coefficient_;
     double raw_current_to_torque_coefficient_, torque_to_raw_current_coefficient_;
 
-    double VMAX, TMAX;
+    double PMAX, VMAX, TMAX;
     static constexpr uint8_t DM_ENABLE[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC};
     static constexpr uint8_t DM_CLOSE[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD};
     static constexpr uint8_t DM_CLEAR_ERROR[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB};

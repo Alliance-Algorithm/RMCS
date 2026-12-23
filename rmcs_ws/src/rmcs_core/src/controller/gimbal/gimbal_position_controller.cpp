@@ -249,10 +249,11 @@ private:
         axis.angle_pid = configure_pid(name + "_angle_", 10.0, 0.0, max_velocity);
         axis.velocity_pid = configure_pid(name + "_velocity_", 4.0, 0.0, max_torque);
 
-        register_input("/gimbal/shooting_" + name + "/angle", axis.angle);
+        const std::string motor_name = (name == "yaw") ? "top_yaw" : name;
+        register_input("/gimbal/" + motor_name + "/angle", axis.angle);
         register_input("/gimbal/" + name + "/velocity_imu", axis.velocity_imu, false);
-        register_output("/gimbal/shooting_" + name + "/control_torque", axis.control_torque, nan_);
-        register_output("/gimbal/shooting_" + name + "/control_angle", axis.control_angle, nan_);
+        register_output("/gimbal/" + motor_name + "/control_torque", axis.control_torque, nan_);
+        register_output("/gimbal/" + motor_name + "/control_angle", axis.control_angle, nan_);
     }
 
     pid::PidCalculator configure_pid(

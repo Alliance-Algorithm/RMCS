@@ -114,7 +114,9 @@ public:
 
         urdf_subscription_ = this->create_subscription<std_msgs::msg::String>(
             "/robot_description", rclcpp::QoS(1).transient_local().reliable(),
-            [this](const std_msgs::msg::String::ConstSharedPtr& msg) { load_kdl_model(msg->data); });
+            [this](const std_msgs::msg::String::ConstSharedPtr& msg) {
+                load_kdl_model(msg->data);
+            });
 
         register_input("urdf_loaded", is_loaded);
         register_input("/arm/joint_4/position", joint4_position);
@@ -142,9 +144,9 @@ public:
             *pid_enabled_output_ = false;
             if (++log_tick >= 500) {
                 log_tick = 0;
-                RCLCPP_INFO(
-                    get_logger(), "enable=OFF (urdf_loaded=%d, kdl_ready=%d)",
-                    static_cast<int>(*is_loaded), model ? 1 : 0);
+                // RCLCPP_INFO(
+                //     get_logger(), "enable=OFF (urdf_loaded=%d, kdl_ready=%d)",
+                //     static_cast<int>(*is_loaded), model ? 1 : 0);
             }
             last_arm_enable_ = false;
             return;
@@ -189,7 +191,7 @@ public:
                     buf + pos, sizeof(buf) - static_cast<std::size_t>(pos), " j%lld=%+.3f",
                     static_cast<long long>(i + 1), tau_cmd_(i));
             }
-            RCLCPP_INFO(get_logger(), "%s", buf);
+            // RCLCPP_INFO(get_logger(), "%s", buf);
         }
         //*joint_control_torque[5] = NAN;
     }
@@ -235,14 +237,14 @@ private:
                     throw std::runtime_error("KDL joint not found in chain: " + joint_name);
 
                 building_model->q_index[i] = it->second;
-                RCLCPP_INFO(
-                    this->get_logger(), "KDL joint[%lld]: name=%s, q_index=%u",
-                    static_cast<long long>(i), joint_name.c_str(), it->second);
+                // RCLCPP_INFO(
+                //     this->get_logger(), "KDL joint[%lld]: name=%s, q_index=%u",
+                //     static_cast<long long>(i), joint_name.c_str(), it->second);
             }
 
-            RCLCPP_INFO(
-                get_logger(), "KDL model loaded: segments=%u, joints=%u (base_link -> %s)",
-                chain.getNrOfSegments(), chain.getNrOfJoints(), tip_link.c_str());
+            // RCLCPP_INFO(
+            //     get_logger(), "KDL model loaded: segments=%u, joints=%u (base_link -> %s)",
+            //     chain.getNrOfSegments(), chain.getNrOfJoints(), tip_link.c_str());
 
             latest_received_model_.store(building_model, std::memory_order_release);
         } catch (const std::exception& err) {

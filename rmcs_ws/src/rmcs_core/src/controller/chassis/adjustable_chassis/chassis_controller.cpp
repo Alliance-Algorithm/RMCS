@@ -1,344 +1,335 @@
-#include <algorithm>
+#include "controller/pid/pid_calculator.hpp"
+#include "test_lift_controller.hpp"
+
 #include <array>
-#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
-#include <optional>
-#include <stdexcept>
+#include <numbers>
 #include <string>
 
-#include <eigen3/Eigen/Core>
-#include <pluginlib/class_list_macros.hpp>
-#include <rclcpp/logging.hpp>
+#include <eigen3/Eigen/Geometry>
 #include <rclcpp/node.hpp>
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
+#include <rmcs_msgs/chassis_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_utility/rclcpp/node_mixin.hpp>
 
 namespace rmcs_core::controller::chassis {
 
-class AdjustableChassisController final
+class TankChassisController
     : public rmcs_executor::Component
-    , public rclcpp::Node {
-    using Switch = rmcs_msgs::Switch;
-    using Clock = std::chrono::steady_clock;
-    static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    static constexpr double joystick_deadzone = 0.05;
-    static constexpr double angular_velocity_limit = 10.0;
-    // A finite, nonbinding budget keeps the existing steering solver's interface usable.
-    static constexpr double unrestricted_power = std::numeric_limits<float>::max();
-    // Angle offset used when seeking a lift limit.
-    static constexpr double lift_homing_lead = 0.75;
-    static constexpr std::size_t lift_count = 4;
-    static constexpr std::array lift_prefixes{
-        "/chassis/lift/left_front", "/chassis/lift/left_back",
-        "/chassis/lift/right_back", "/chassis/lift/right_front"};
-
-    enum class LiftState { idle, homing, calibrated, fault };
-    enum class LiftMode { inactive, extend, retract_front, retract_all };
-
-    struct LiftJoint {
-        InputInterface<double> angle, velocity, torque;
-        OutputInterface<double> target;
-        double direction = 0.0;
-        double zero = nan;
-        std::optional<Clock::time_point> blocked_since;
-        std::optional<double> stalled_target;
-    };
-
+    , public rclcpp::Node
+    , public rmcs_utility::NodeMixin {
 public:
-    AdjustableChassisController()
-        : Node(
-              get_component_name(),
-              rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true)) {
-        register_input("/remote/joystick/left", joystick_left_);
+    TankChassisController()
+        : Node{get_component_name(), node::options()}
+        , climber_(get_climber_config()) {
+
+        following_velocity_controller_.output_max = +angular_velocity_max_;
+        following_velocity_controller_.output_min = -angular_velocity_max_;
+
         register_input("/remote/joystick/right", joystick_right_);
-        register_input("/remote/switch/left", switch_left_);
+        register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/switch/right", switch_right_);
+        register_input("/remote/switch/left", switch_left_);
 
-        register_output("/chassis/control_velocity", control_velocity_, nan, nan, nan);
-        register_output("/chassis/control_power_limit", control_power_limit_, 0.0);
-        register_output("/chassis/lift/master_retracting", master_lift_retracting_);
-        configure_lifts();
-    }
+        register_input("/gimbal/yaw/angle", gimbal_yaw_angle_, false);
 
-    void update() override {
-        master_lift_retracting_->fill(false);
-        const auto left = *switch_left_;
-        const auto right = *switch_right_;
-        const auto& stick = *joystick_left_;
-        const double magnitude = std::hypot(stick.x(), stick.y());
-        const double yaw_input = joystick_right_->y();
+        register_input("/chassis/yaw_imu_velocity", chassis_yaw_velocity_imu_, false);
 
-        const bool joystick_valid = std::isfinite(magnitude) && std::isfinite(yaw_input);
-        const bool translating = magnitude > joystick_deadzone;
-        const double angular_velocity = std::abs(yaw_input) > joystick_deadzone
-                                          ? angular_velocity_limit * 0.3 * yaw_input
-                                          : 0.0;
-        const bool rotating = angular_velocity != 0.0;
-
-        const bool can_arm = left == Switch::DOWN && right == Switch::DOWN && joystick_valid
-                          && !translating && !rotating;
-        if (!armed_) {
-            reset_motor();
-            armed_ = can_arm;
-            return;
-        }
-
-        if ((left == Switch::UNKNOWN || right == Switch::UNKNOWN)
-            || (left == Switch::DOWN && right == Switch::DOWN) || !joystick_valid) {
-            reset_motor();
-            armed_ = can_arm;
-            return;
-        }
-
-        const auto lift_mode = mode_selection(left, right);
-        const bool lifts_allow_drive = update_lifts(lift_mode);
-        if ((left != Switch::MIDDLE && (!lift_enabled_ || lift_mode == LiftMode::inactive))
-            || !lifts_allow_drive || (!translating && !rotating)) {
-            stop_chassis();
-            return;
-        }
-
-        const Eigen::Vector2d velocity = stick * (translating ? 3.0 : 0.0);
-        control_velocity_->vector << velocity.x(), velocity.y(), angular_velocity;
-        *control_power_limit_ = unrestricted_power;
-    }
-
-private:
-    static LiftMode mode_selection(Switch left, Switch right) {
-        if (left == Switch::MIDDLE && right == Switch::MIDDLE)
-            return LiftMode::extend;
-        if (left == Switch::MIDDLE && right == Switch::UP)
-            return LiftMode::retract_front;
-        if (left == Switch::UP && right == Switch::UP)
-            return LiftMode::retract_front;
-        if (left == Switch::UP && right == Switch::MIDDLE)
-            return LiftMode::retract_all;
-        return LiftMode::inactive;
-    }
-
-    void configure_lifts() {
-        lift_enabled_ = get_parameter_or("lift.enabled", false);
-        if (!lift_enabled_)
-            return;
-
-        const auto directions = get_parameter("lift.down_directions").as_double_array();
-        lift_stall_torque_ = get_parameter("lift.stall_torque").as_double();
-        lift_stall_speed_ = get_parameter("lift.stall_speed").as_double();
-        lift_stall_time_ = get_parameter("lift.stall_time").as_double();
-        lift_position_tolerance_ = get_parameter("lift.position_tolerance").as_double();
-        front_retract_travel_ = get_parameter_or("lift.front_retract_travel", 0.0);
-
-        const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
-        const auto valid_direction = [](double v) { return v == 1.0 || v == -1.0 || v == 0.0; };
-        if (directions.size() != lifts_.size()
-            || !std::all_of(directions.begin(), directions.end(), valid_direction)
-            || std::all_of(directions.begin(), directions.end(), [](double v) { return v == 0.0; })
-            || !positive(lift_position_tolerance_) || !positive(lift_stall_torque_)
-            || !positive(lift_stall_speed_) || !positive(lift_stall_time_)
-            || !std::isfinite(front_retract_travel_) || front_retract_travel_ < 0.0) {
-            throw std::invalid_argument("Invalid lift limits or directions");
-        }
-
-        for (std::size_t i = 0; i < directions.size(); ++i)
-            lifts_[i].direction = directions[i];
-
+        const std::array<std::string, 4> lift_prefixes{
+            "/chassis/lift/left_front",
+            "/chassis/lift/left_back",
+            "/chassis/lift/right_back",
+            "/chassis/lift/right_front",
+        };
         for (std::size_t i = 0; i < lifts_.size(); ++i) {
-            const std::string prefix = lift_prefixes[i];
+            const auto& prefix = lift_prefixes[i];
             auto& lift = lifts_[i];
-            register_output(prefix + "/target_angle", lift.target, nan);
-            if (lift.direction == 0.0)
-                continue;
+
             register_input(prefix + "/angle", lift.angle);
             register_input(prefix + "/velocity", lift.velocity);
             register_input(prefix + "/torque", lift.torque);
+
+            register_output(prefix + "/target_angle", lift.target_angle, kNaN);
+        }
+
+        register_output("/chassis/control_velocity", chassis_control_velocity_);
+        register_output("/chassis/control_power_limit", chassis_control_power_limit_, power_limit_);
+        register_output("/move_speed_limit", speed_limit_, translational_velocity_max_);
+    }
+
+    void before_updating() override {
+        if (!gimbal_yaw_angle_.ready()) {
+            gimbal_yaw_angle_.make_and_bind_directly(0.0);
+            node::warn("Failed to fetch \"/gimbal/yaw/angle\". Set to 0.0.");
         }
     }
 
-    bool update_lifts(LiftMode mode) {
-        if (!lift_enabled_)
-            return true;
-        if (lift_state_ == LiftState::fault)
-            return false;
-        const bool down = mode == LiftMode::extend;
-        if (lift_state_ == LiftState::idle && !down)
-            return true;
+    void update() override {
+        using namespace rmcs_msgs;
 
+        const auto switch_right = *switch_right_;
+        const auto switch_left = *switch_left_;
+
+        do {
+            if (!initial_check_done_) {
+                reset_all_controls();
+                if (switch_left == Switch::DOWN && switch_right == Switch::DOWN) {
+                    initial_check_done_ = true;
+                }
+                break;
+            }
+
+            if (switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN) {
+                initial_check_done_ = false;
+                reset_all_controls();
+                break;
+            }
+
+            if (switch_left == Switch::DOWN && switch_right == Switch::DOWN) {
+                reset_all_controls();
+                break;
+            }
+
+            if (climber_.enabled() && !climber_.homed()) {
+                *chassis_control_velocity_ = {kNaN, kNaN, kNaN};
+                *chassis_control_power_limit_ = 0.0;
+                climber_.set_state(Climber::State::HOMING);
+                update_climber();
+                break;
+            }
+
+            mode_selection(switch_left, switch_right);
+            apply_climber_state();
+            update_climber();
+            update_velocity_control();
+        } while (false);
+
+        last_switch_right_ = switch_right;
+        last_switch_left_ = switch_left;
+    }
+
+private:
+    using Climber = adjustable::ClimberController;
+
+    Climber::Config get_climber_config() const {
+        Climber::Config config;
+        if (!node::param_or("lift.enabled", false))
+            return config;
+
+        const auto directions = get_parameter("lift.down_directions").as_double_array();
+        for (std::size_t i = 0; i < config.down_directions.size(); ++i)
+            config.down_directions[i] = directions.at(i);
+
+        config.max_extension_angle =
+            has_parameter("lift.master_extend_travel")
+                ? get_parameter("lift.master_extend_travel").as_double()
+                : node::param_or("lift.front_retract_travel", 0.0);
+        config.stall_speed = get_parameter("lift.stall_speed").as_double();
+        config.stall_torque = get_parameter("lift.stall_torque").as_double();
+        config.stall_time = get_parameter("lift.stall_time").as_double();
+        config.position_tolerance = get_parameter("lift.position_tolerance").as_double();
+        return config;
+    }
+
+    void apply_climber_state() {
+        switch (climber_step_) {
+        case 0: climber_.set_state(Climber::State::NORMAL_DRIVE); break;
+        case 1: climber_.start_climb(); break;
+        case 2: climber_.set_state(Climber::State::RAISE_FRONT_WHEELS); break;
+        case 3: climber_.set_state(Climber::State::RETRACT_ALL); break;
+        default: climber_.set_state(Climber::State::NORMAL_DRIVE); break;
+        }
+    }
+
+    void update_climber() {
+        Climber::Input input;
         for (std::size_t i = 0; i < lifts_.size(); ++i) {
             const auto& lift = lifts_[i];
-            if (lift.direction == 0.0)
-                continue;
-            if (!std::isfinite(*lift.angle) || !std::isfinite(*lift.velocity)
-                || !std::isfinite(*lift.torque)) {
-                return lift_fault("Missing or invalid feedback", lift_prefixes[i]);
-            }
+            input.angle[i] = *lift.angle;
+            input.velocity[i] = *lift.velocity;
+            input.torque[i] = *lift.torque;
         }
 
-        if (lift_state_ == LiftState::homing && !down) {
-            release_lifts();
-            return mode != LiftMode::inactive;
-        }
-        if (mode == LiftMode::inactive) {
-            cancel_lift_retraction();
-            return false;
-        }
-        if (lift_state_ == LiftState::calibrated)
-            update_calibrated_lift(mode, Clock::now());
-        else
-            update_lift_homing(Clock::now());
-
-        return true;
-    }
-
-    void update_lift_homing(Clock::time_point now) {
-        lift_state_ = LiftState::homing;
-        for (auto& lift : lifts_) {
-            if (lift.direction == 0.0)
-                continue;
-            if (!std::isfinite(lift.zero) && blocked_long_enough(lift, now))
-                lift.zero = *lift.angle;
-            *lift.target = std::isfinite(lift.zero)
-                             ? lift.zero
-                             : *lift.angle + lift.direction * lift_homing_lead;
-        }
-
-        if (std::all_of(lifts_.begin(), lifts_.end(), [](const LiftJoint& lift) {
-                return lift.direction == 0.0 || std::isfinite(lift.zero);
-            })) {
-            lift_state_ = LiftState::calibrated;
-            RCLCPP_INFO(
-                get_logger(),
-                "Lift zeros (LF, LB, RB, RF; nan means disabled): %.4f, %.4f, %.4f, %.4f rad",
-                lifts_[0].zero, lifts_[1].zero, lifts_[2].zero, lifts_[3].zero);
+        const auto output = climber_.update(input);
+        for (std::size_t i = 0; i < lifts_.size(); ++i) {
+            *lifts_[i].target_angle = output.target_angle[i];
         }
     }
 
-    void update_calibrated_lift(LiftMode mode, Clock::time_point now) {
-        const double front_travel = mode == LiftMode::extend ? 0.0 : front_retract_travel_;
-        const double back_travel = mode == LiftMode::retract_all ? front_retract_travel_ : 0.0;
-        const std::array travel{front_travel, back_travel, back_travel, front_travel};
+    void mode_selection(rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
+        using namespace rmcs_msgs;
 
-        std::array<double, lift_prefixes.size()> targets{};
-        bool hold_lifts = false;
-        for (std::size_t i = 0; i < lifts_.size(); ++i) {
-            auto& lift = lifts_[i];
-            if (lift.direction == 0.0)
-                continue;
-
-            targets[i] = lift.zero - lift.direction * travel[i];
-            if (lift.stalled_target == targets[i]) {
-                hold_lifts = true;
-            } else if (lift.stalled_target) {
-                lift.stalled_target.reset();
-                *lift.target = targets[i];
-                lift.blocked_since.reset();
-            }
-        }
-
-        bool stalled = false;
-        for (std::size_t i = 0; i < lifts_.size(); ++i) {
-            auto& lift = lifts_[i];
-            if (lift.direction == 0.0 || lift.stalled_target)
-                continue;
-
-            if (!hold_lifts && *lift.target != targets[i]) {
-                *lift.target = targets[i];
-                lift.blocked_since.reset();
-            } else if (!std::isfinite(*lift.target)) {
-                *lift.target = *lift.angle;
-            }
-
-            if (std::abs(*lift.target - *lift.angle) <= lift_position_tolerance_) {
-                lift.blocked_since.reset();
-            } else if (blocked_long_enough(lift, now)) {
-                lift.stalled_target = targets[i];
-                *lift.target = nan;
-                lift.blocked_since.reset();
-                stalled = true;
-                RCLCPP_WARN(get_logger(), "Lift stalled during travel: %s", lift_prefixes[i]);
-            }
-        }
-
-        if (stalled) {
-            for (auto& lift : lifts_) {
-                if (lift.direction != 0.0 && !lift.stalled_target
-                    && (std::abs(*lift.target - *lift.angle) > lift_position_tolerance_
-                        || std::abs(*lift.velocity) >= lift_stall_speed_)) {
-                    *lift.target = *lift.angle;
-                    lift.blocked_since.reset();
+        auto mode = chassis_mode_;
+        if (switch_left == Switch::MIDDLE) {
+            if (last_switch_right_ == Switch::MIDDLE && switch_right == Switch::DOWN) {
+                if (mode != ChassisMode::SPIN) {
+                    mode = ChassisMode::SPIN;
+                    spinning_forward_ = !spinning_forward_;
+                } else {
+                    mode = ChassisMode::Flow;
                 }
             }
+        } else if (switch_left == Switch::UP) {
+            if (last_switch_right_ == Switch::MIDDLE && switch_right == Switch::DOWN) {
+                climber_step_ = (climber_step_ + 1) % kClimberStepCount;
+                apply_climber_state();
+                node::info("Climber step -> {} ({}).", climber_step_, climber_.state_str());
+            }
         }
 
-        for (std::size_t i = 0; i < lift_count; ++i) {
-            const auto& lift = lifts_[i];
-            (*master_lift_retracting_)[i] = lift.direction != 0.0 && travel[i] > 0.0
-                                         && !lift.stalled_target && *lift.target == targets[i];
+        if (mode != ChassisMode::Flow && chassis_mode_ == ChassisMode::Flow) {
+            following_velocity_controller_.reset();
         }
+
+        update_spin_stuck_watchdog(mode);
+        chassis_mode_ = mode;
     }
 
-    bool blocked_long_enough(LiftJoint& lift, Clock::time_point now) const {
-        if (std::abs(*lift.velocity) >= lift_stall_speed_
-            || std::abs(*lift.torque) < lift_stall_torque_) {
-            lift.blocked_since.reset();
-            return false;
-        }
-        if (!lift.blocked_since)
-            lift.blocked_since = now;
-        return std::chrono::duration<double>(now - *lift.blocked_since).count() >= lift_stall_time_;
-    }
+    void reset_all_controls() {
+        chassis_mode_ = rmcs_msgs::ChassisMode::Yaw_Free;
+        *chassis_control_velocity_ = {kNaN, kNaN, kNaN};
+        *chassis_control_power_limit_ = 0.0;
 
-    void cancel_lift_retraction() {
         for (auto& lift : lifts_) {
-            lift.blocked_since.reset();
-            if (*lift.target != lift.zero)
-                *lift.target = nan;
+            *lift.target_angle = kNaN;
         }
+
+        spin_stuck_count_ = 0;
+        spin_reverse_cooldown_ = 0;
+        following_velocity_controller_.reset();
     }
 
-    void release_lifts() {
-        for (auto& lift : lifts_) {
-            *lift.target = nan;
-            lift.blocked_since.reset();
+    void update_spin_stuck_watchdog(rmcs_msgs::ChassisMode mode) {
+        constexpr auto kSpinStuckConfirmTicks = std::size_t{300};
+        constexpr auto kSpinReverseCooldownTicks = std::size_t{1000};
+        constexpr auto kSpinStuckAngularVelocityRatio = double{0.2};
+
+        using rmcs_msgs::ChassisMode;
+
+        if (spin_reverse_cooldown_ > 0) {
+            --spin_reverse_cooldown_;
+            spin_stuck_count_ = 0;
+            return;
         }
+
+        if (mode != ChassisMode::SPIN || !chassis_yaw_velocity_imu_.ready()) {
+            spin_stuck_count_ = 0;
+            return;
+        }
+
+        const auto expected = 0.6 * angular_velocity_max_;
+        if (std::abs(*chassis_yaw_velocity_imu_) >= kSpinStuckAngularVelocityRatio * expected) {
+            spin_stuck_count_ = 0;
+            return;
+        }
+
+        if (++spin_stuck_count_ < kSpinStuckConfirmTicks)
+            return;
+
+        spinning_forward_ = !spinning_forward_;
+        spin_reverse_cooldown_ = kSpinReverseCooldownTicks;
+        spin_stuck_count_ = 0;
+
+        node::warn("Spin stuck detected, reverse spinning direction.");
     }
 
-    bool lift_fault(const char* reason, const char* joint) {
-        lift_state_ = LiftState::fault;
-        release_lifts();
-        RCLCPP_ERROR(get_logger(), "Lift fault: %s %s", reason, joint);
-        return false;
+    void update_velocity_control() {
+        const auto translational_velocity = update_translational_velocity_control();
+        const auto angular_velocity = update_angular_velocity_control();
+
+        chassis_control_velocity_->vector << translational_velocity, angular_velocity;
+        *chassis_control_power_limit_ = power_limit_;
     }
 
-    void reset_motor() {
-        if (lift_enabled_)
-            release_lifts();
-        stop_chassis();
+    Eigen::Vector2d update_translational_velocity_control() {
+        Eigen::Vector2d translational_velocity =
+            Eigen::Rotation2Dd{*gimbal_yaw_angle_} * (*joystick_left_);
+
+        if (translational_velocity.norm() > 1.0)
+            translational_velocity.normalize();
+
+        translational_velocity *= *speed_limit_;
+
+        return translational_velocity;
     }
 
-    void stop_chassis() {
-        control_velocity_->vector.setConstant(nan);
-        *control_power_limit_ = 0.0;
+    double update_angular_velocity_control() {
+        double angular_velocity = 0.0;
+
+        using namespace rmcs_msgs;
+        switch (chassis_mode_) {
+        case ChassisMode::Yaw_Free: break;
+
+        case ChassisMode::Flow: {
+            const double err = std::remainder(*gimbal_yaw_angle_, 2.0 * std::numbers::pi);
+            angular_velocity = following_velocity_controller_.update(err);
+        } break;
+
+        case ChassisMode::SPIN:
+            angular_velocity =
+                0.6 * (spinning_forward_ ? angular_velocity_max_ : -angular_velocity_max_);
+            break;
+
+        default: break;
+        }
+
+        return angular_velocity;
     }
 
-    bool armed_ = false;
+    static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    static constexpr double power_limit_ = 120.0;
+    static constexpr std::size_t kClimberStepCount = 4;
 
-    InputInterface<Eigen::Vector2d> joystick_left_, joystick_right_;
-    InputInterface<Switch> switch_left_, switch_right_;
-    OutputInterface<rmcs_description::BaseLink::DirectionVector> control_velocity_;
-    OutputInterface<double> control_power_limit_;
-    OutputInterface<std::array<bool, lift_count>> master_lift_retracting_;
+    const double translational_velocity_max_{node::param_or("translational_velocity_max", 3.0)};
+    const double angular_velocity_max_{node::param_or("angular_velocity_max", 10.0)};
 
-    std::array<LiftJoint, lift_prefixes.size()> lifts_;
-    double front_retract_travel_ = 0.0;
-    double lift_position_tolerance_ = 0.0;
-    double lift_stall_torque_ = 0.0, lift_stall_speed_ = 0.0, lift_stall_time_ = 0.0;
-    LiftState lift_state_ = LiftState::idle;
-    bool lift_enabled_ = false;
+    Climber climber_;
+    std::size_t climber_step_ = 0;
+
+    struct LiftMotor {
+        InputInterface<double> angle;
+        InputInterface<double> velocity;
+        InputInterface<double> torque;
+
+        OutputInterface<double> target_angle;
+    };
+    std::array<LiftMotor, 4> lifts_;
+
+    InputInterface<Eigen::Vector2d> joystick_right_;
+    InputInterface<Eigen::Vector2d> joystick_left_;
+    InputInterface<rmcs_msgs::Switch> switch_right_;
+    InputInterface<rmcs_msgs::Switch> switch_left_;
+
+    bool initial_check_done_ = false;
+    rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;
+    rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;
+
+    InputInterface<double> gimbal_yaw_angle_;
+    InputInterface<double> chassis_yaw_velocity_imu_;
+
+    rmcs_msgs::ChassisMode chassis_mode_ = rmcs_msgs::ChassisMode::Yaw_Free;
+    bool spinning_forward_ = true;
+
+    std::size_t spin_stuck_count_ = 0;
+    std::size_t spin_reverse_cooldown_ = 0;
+
+    pid::PidCalculator following_velocity_controller_{
+        node::param_or("following_velocity_kp", 8.0),
+        node::param_or("following_velocity_ki", 0.0),
+        node::param_or("following_velocity_kd", 0.0),
+    };
+
+    OutputInterface<rmcs_description::BaseLink::DirectionVector> chassis_control_velocity_;
+    OutputInterface<double> chassis_control_power_limit_;
+    OutputInterface<double> speed_limit_;
 };
 
 } // namespace rmcs_core::controller::chassis
 
+#include <pluginlib/class_list_macros.hpp>
 PLUGINLIB_EXPORT_CLASS(
-    rmcs_core::controller::chassis::AdjustableChassisController, rmcs_executor::Component)
+    rmcs_core::controller::chassis::TankChassisController, rmcs_executor::Component)

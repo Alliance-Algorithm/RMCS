@@ -15,9 +15,11 @@ rmcs_executor:
     components:
       - rmcs_core::hardware::Tank -> tank
 
-      - rmcs_core::controller::chassis::TestChassisController -> adjustable_chassis_controller
+      - rmcs_core::controller::chassis::TankChassisController -> tank_chassis_controller
       - rmcs_core::controller::chassis::SteeringWheelController -> steering_wheel_controller
       - rmcs_core::controller::chassis::TankStabilizingController -> tank_stabilizing_controller
+
+      - rmcs_core::controller::gimbal::TankGimbalController -> tank_gimbal_controller
 
       - rmcs_core::controller::arm::ArmConfig -> arm_config
       - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
@@ -29,25 +31,25 @@ rmcs_executor:
       - rmcs_core::controller::shooting::BulletFeederController42mm -> bullet_feeder_42mm
       - rmcs_core::controller::shooting::HeatController -> heat_controller
       - rmcs_core::controller::shooting::GripperKnobController -> gripper_knob
-      - rmcs_core::controller::gimbal::GimbalPositionController -> gimbal_position
+      # - rmcs_core::controller::gimbal::GimbalPositionController -> gimbal_position
 
       - rmcs_core::controller::pid::PidController -> friction_upper_pid
       - rmcs_core::controller::pid::PidController -> friction_left_pid
       - rmcs_core::controller::pid::PidController -> friction_right_pid
 
-      - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
-      - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
+      # - rmcs::AutoAimCapturerComponent -> auto_aim_capturer
+      # - rmcs::AutoAimRecorderComponent -> auto_aim_recorder
       - rmcs::AutoAimComponent -> auto_aim_component
 
-      # - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster      
+      - rmcs_core::broadcaster::ValueBroadcaster -> value_broadcaster      
       # 需要用 RViz / Foxglove 看最小 TF 树（yaw_link -> pitch_link -> odom_imu）时取消注释
       # - rmcs_core::broadcaster::TfBroadcaster -> tf_broadcaster
 
 tank:
   ros__parameters:
-    board_serial_chassis_board: ""
-    board_serial_arm_board: ""
-    board_serial_shooting_board: ""
+    board_serial_chassis_board: "AF-69F8-D0D2-1D17-521E-DE0A-A151-BC6F-9B12"
+    board_serial_arm_board: "AF-0EDD-1522-6333-E938-B50C-4FCE-5102-52EE"
+    board_serial_shooting_board: "AF-D74E-1D8F-17BA-BE04-4A81-6AC2-5143-FEBD"
     steering_left_front_zero_point: 3054
     steering_left_back_zero_point: 428
     steering_right_back_zero_point: 3739
@@ -61,8 +63,9 @@ tank:
     joint7_zero_point: 32003
     gripper_zero_point: 11398
 
-    yaw_encoder_zero_point: 34640
-    pitch_encoder_zero_point: 6072
+    pitch_zero_point: 25365
+    top_yaw_zero_point: 4459
+    bottom_yaw_zero_point: 39745
     imu_rpy: [0.0, 0.0, 3.1415926]
 
     # 切换到 MIT 模式后需在此调整 PID 参数
@@ -71,8 +74,14 @@ tank:
     joint4_mit_kp: 100.0
     joint4_mit_kd: 4.0
 
-adjustable_chassis_controller:
+tank_chassis_controller:
   ros__parameters:
+    translational_velocity_max: 3.0
+    angular_velocity_max: 5.0
+    following_velocity_kp: 8.0
+    following_velocity_ki: 0.0
+    following_velocity_kd: 0.0
+
     lift:
       enabled: true
       # LF, LB, RB, RF. Use 0.0 until the down direction is known.
@@ -252,6 +261,44 @@ gripper_knob:
     stall_ticks: 250
     knob_deadzone: 0.7
 
+tank_gimbal_controller:
+  ros__parameters:
+    top_yaw_min_angle: -0.97
+    top_yaw_max_angle: 0.498
+    pitch_min_angle: -0.42
+    pitch_max_angle: 0.22
+    encoder_bottom_yaw_target_angle: 0.0
+
+    imu_joystick_sensitivity: 0.006
+    imu_mouse_sensitivity: 0.5
+    encoder_joystick_sensitivity: 0.00012
+    encoder_mouse_sensitivity: 0.057
+    encoder_mouse_pitch_sensitivity: 0.0475
+
+    pitch_angle_kp: 15.0
+    pitch_angle_ki: 0.0
+    pitch_angle_kd: 0.0
+
+    pitch_velocity_kp: 6.0
+    pitch_velocity_ki: 0.0
+    pitch_velocity_kd: 0.0
+
+    top_yaw_angle_kp: 35.0
+    top_yaw_angle_ki: 0.0
+    top_yaw_angle_kd: 0.0
+
+    top_yaw_velocity_kp: 0.6
+    top_yaw_velocity_ki: 0.0
+    top_yaw_velocity_kd: 0.0
+
+    bottom_yaw_angle_kp: 15.0
+    bottom_yaw_angle_ki: 0.0
+    bottom_yaw_angle_kd: 1.0
+
+    bottom_yaw_velocity_kp: 0.6
+    bottom_yaw_velocity_ki: 0.0
+    bottom_yaw_velocity_kd: 0.0
+
 gimbal_position:
   ros__parameters:
     yaw_min_angle: -0.71
@@ -420,7 +467,10 @@ auto_aim_component:
 value_broadcaster:
   ros__parameters:
     forward_list:
-      # # 三个摩擦轮：速度 + 力矩
+      - /gimbal/yaw/angle
+      - /gimbal/top_yaw/angle
+      - /gimbal/bottom_yaw/angle
+      - /gimbal/pitch/angle
       # - /shooting/friction_motor/upper/velocity
       # - /shooting/friction_motor/upper/torque
       # - /shooting/friction_motor/left/velocity
@@ -438,12 +488,12 @@ value_broadcaster:
       # # 标定与联调常用观察量（不需要时可按需注释以减少话题开销）
       # - /gimbal/yaw/velocity_imu
       # - /gimbal/pitch/velocity_imu
-      # - /gimbal/shooting_yaw/raw_angle
-      # - /gimbal/shooting_pitch/raw_angle
-      # - /gimbal/shooting_yaw/angle
-      # - /gimbal/shooting_pitch/angle
-      # - /gimbal/shooting_yaw/control_angle
-      # - /gimbal/shooting_pitch/control_angle
+      # - /gimbal/top_yaw/raw_angle
+      # - /gimbal/pitch/raw_angle
+      # - /gimbal/top_yaw/angle
+      # - /gimbal/pitch/angle
+      # - /gimbal/top_yaw/control_angle
+      # - /gimbal/pitch/control_angle
       # - /auto_aim/should_control
       # - /auto_aim/should_shoot
       # - "/arm/joint_2/theta"
