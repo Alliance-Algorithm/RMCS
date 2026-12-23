@@ -24,6 +24,10 @@ ClosedChainSupportObserver::ClosedChainSupportObserver(
 void ClosedChainSupportObserver::reset() {
     initialized_ = geometry_valid_ = plausible_ = confirmed_ = false;
     winding_.setZero();
+    clear_probe_();
+}
+
+void ClosedChainSupportObserver::clear_probe_() {
     previous_velocity_.setZero();
     previous_gyro_.setZero();
     previous_pulse_.setZero();
@@ -38,6 +42,11 @@ void ClosedChainSupportObserver::reset() {
     lost_elapsed_seconds_ = 0.0;
     probe_elapsed_seconds_ = 0.0;
     reference_tick_ = 0;
+}
+
+void ClosedChainSupportObserver::cancel_probe() {
+    clear_probe_();
+    confirmed_ = false;
 }
 
 JointReferenceRecoveryFeedback ClosedChainSupportObserver::observe(
@@ -62,6 +71,8 @@ JointReferenceRecoveryFeedback ClosedChainSupportObserver::observe(
     const float dt = fixed_period ? 0.005f : static_cast<float>(elapsed_seconds);
     constexpr float tau = 2.0f * std::numbers::pi_v<float>;
     const Eigen::Matrix<float, 6, 1> raw = raw_q.cast<float>();
+    if (!raw.allFinite())
+        clear_probe_();
     if (!initialized_) {
         q_ = raw;
         for (int side = 0; side < 2; ++side) {
@@ -75,14 +86,28 @@ JointReferenceRecoveryFeedback ClosedChainSupportObserver::observe(
         }
         initialized_ = true;
     } else {
-        for (int axis = 0; axis < 6; ++axis)
-            if (std::isfinite(raw[axis]) && std::isfinite(last_raw_[axis]))
-                winding_[axis] -=
-                    static_cast<int>(std::nearbyint((raw[axis] - last_raw_[axis]) / tau));
+        for (int axis = 0; axis < 6; ++axis) {
+            if (!std::isfinite(raw[axis]) || !std::isfinite(last_raw_[axis])) {
+                winding_[axis] = 0;
+                continue;
+            }
+            winding_[axis] -=
+                static_cast<int>(std::nearbyint((raw[axis] - last_raw_[axis]) / tau));
+        }
     }
-    for (int axis = 0; axis < 6; ++axis)
-        if (std::isfinite(q_[axis]))
-            q_[axis] = winding_[axis] == 0 ? raw[axis] : raw[axis] + winding_[axis] * tau;
+    for (int axis = 0; axis < 6; ++axis) {
+        if (!std::isfinite(raw[axis])) {
+            q_[axis] = std::numeric_limits<float>::quiet_NaN();
+            winding_[axis] = 0;
+            continue;
+        }
+        if (!std::isfinite(q_[axis])) {
+            q_[axis] = raw[axis];
+            winding_[axis] = 0;
+            continue;
+        }
+        q_[axis] = winding_[axis] == 0 ? raw[axis] : raw[axis] + winding_[axis] * tau;
+    }
     last_raw_ = raw;
     const Eigen::Vector3f g = gravity.cast<float>(), omega = gyro.cast<float>();
     geometry_valid_ = q_.allFinite() && g.allFinite() && std::abs(g.squaredNorm() - 1.0f) <= 1e-3f;

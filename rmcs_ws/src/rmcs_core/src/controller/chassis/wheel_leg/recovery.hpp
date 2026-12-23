@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <string_view>
 
@@ -113,6 +114,7 @@ struct RecoveryCaptureLimits {
     double upright_gyro = 1.0;
     double upright_tilt = 6.0 * std::numbers::pi / 180.0;
     double min_height = 0.25;
+    double max_height = std::numeric_limits<double>::infinity();
     std::array<double, 2> hinge_min{
         kMechanicalBounds[0][0] - 0.11, kMechanicalBounds[1][0] - 0.11};
     std::array<double, 2> hinge_max{0.90, 0.90};

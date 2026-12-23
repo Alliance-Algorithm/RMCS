@@ -26,10 +26,15 @@ public:
             phase_ = Phase::kDisabled;
             phase_started_ = now;
             next_frame_ = now;
+            next_poll_ = now;
             clear_confirmed_ = false;
             saw_status_ = false;
+            enable_timed_out_ = false;
+            last_feedback_ = {};
             return Action::kDisable;
         }
+        if (feedback.valid && feedback.received_at > last_feedback_)
+            last_feedback_ = feedback.received_at;
 
         if (phase_ == Phase::kDisabled) {
             enter_(Phase::kClearing, now);
@@ -42,13 +47,13 @@ public:
             saw_status_ = saw_status_ || replied;
             if (replied && feedback.error_state == 0) {
                 clear_confirmed_ = true;
-                enter_(Phase::kEnabling, now);
+                start_enabling_(now);
             } else if (
                 now - phase_started_ >= kClearTimeout
                 && (!saw_status_ || (replied && feedback.error_state == 0x80))) {
                 // An idle input timeout may persist until torque commands start.
                 // Do not let it prevent startup; other reported faults still block it.
-                enter_(Phase::kEnabling, now);
+                start_enabling_(now);
             } else {
                 if (now < next_frame_)
                     return Action::kNone;
@@ -58,17 +63,39 @@ public:
         }
 
         if (phase_ == Phase::kEnabling) {
-            if (now - phase_started_ < kEnableDuration) {
-                if (now < next_frame_)
-                    return Action::kNone;
+            if (enable_timed_out_)
+                return Action::kDisable;
+            if (feedback.valid && feedback.received_at >= phase_started_
+                && feedback.error_state == 0 && feedback.motor_state == kMotorStateRunning) {
+                enter_(Phase::kActive, now);
+                next_poll_ = now + kPollInterval;
+            } else if (now - phase_started_ >= kEnableTimeout) {
+                // Never enter kActive without a fresh running confirmation.
+                enable_timed_out_ = true;
+                return Action::kDisable;
+            } else if (now >= next_frame_) {
                 next_frame_ = now + kFrameInterval;
                 return Action::kEnable;
+            } else if (now >= next_poll_) {
+                next_poll_ = now + kEnablePollInterval;
+                return Action::kErrorPoll;
+            } else {
+                return Action::kNone;
             }
-            enter_(Phase::kActive, now);
-            next_poll_ = now + kPollInterval;
         }
 
         // Phase::kActive
+        // Status 1 is polled every 100 ms. Stop torque if replies stop arriving.
+        if (last_feedback_ == Clock::time_point{} || now - last_feedback_ > kFeedbackTimeout) {
+            if (now - last_rearm_ < kRearmCooldown)
+                return Action::kDisable;
+            last_rearm_ = now;
+            ++rearm_count_;
+            enter_(Phase::kClearing, now);
+            clear_confirmed_ = false;
+            saw_status_ = false;
+            return Action::kClearError;
+        }
         // Ignore status cached during clearing/enabling. Start torque streaming first,
         // then evaluate replies received in the active phase.
         if (feedback.valid && feedback.received_at > phase_started_ && feedback.error_state != 0) {
@@ -108,10 +135,20 @@ private:
         next_frame_ = now;
     }
 
+    void start_enabling_(Clock::time_point now) noexcept {
+        enter_(Phase::kEnabling, now);
+        enable_timed_out_ = false;
+        next_poll_ = now + kEnablePollInterval;
+    }
+
+    static constexpr std::uint8_t kMotorStateRunning = 0x00;
     static constexpr auto kFrameInterval = std::chrono::milliseconds{10};
     static constexpr auto kClearTimeout = std::chrono::milliseconds{300};
-    static constexpr auto kEnableDuration = std::chrono::milliseconds{100};
+    static constexpr auto kEnableTimeout = std::chrono::milliseconds{300};
+    static constexpr auto kEnablePollInterval = std::chrono::milliseconds{20};
     static constexpr auto kPollInterval = std::chrono::milliseconds{100};
+    // Must exceed the 100 ms status-1 poll interval; three missed polls stop torque.
+    static constexpr auto kFeedbackTimeout = std::chrono::milliseconds{300};
     static constexpr auto kRearmCooldown = std::chrono::milliseconds{500};
 
     Phase phase_ = Phase::kDisabled;
@@ -119,9 +156,11 @@ private:
     Clock::time_point next_frame_{};
     Clock::time_point next_poll_{};
     Clock::time_point last_rearm_{};
+    Clock::time_point last_feedback_{};
     unsigned rearm_count_ = 0;
     bool clear_confirmed_ = false;
     bool saw_status_ = false;
+    bool enable_timed_out_ = false;
 };
 
 } // namespace rmcs_core::hardware::device

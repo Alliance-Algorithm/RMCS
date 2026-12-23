@@ -69,8 +69,6 @@ rl_bridge:
       rmcs_history_order: "oldest_first"
       training_history_order: "newest_first"
       rmcs_training_profile: "foundation-jump-v31"
-      wheelbipe_deployment_contract_sha256: "2d59219a5a4956700026cb462628a4072e5b1b4a29839a79537417cd745e38fe"
-      rmcs_checkpoint_sha256: "f593cce4ab352ce7a9eb5cbc968d668248d781e0c236c932c73794a99274ca16"
       pilot: "true"
       policy_hz: "50"
       rmcs_obs_normalization: "none"

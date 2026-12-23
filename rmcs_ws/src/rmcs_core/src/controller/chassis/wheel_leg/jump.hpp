@@ -29,6 +29,11 @@ public:
             throw std::invalid_argument("Jump apex is outside the configured range");
         if (!std::isfinite(request_duration_) || request_duration_ <= 0.)
             throw std::invalid_argument("Jump request duration must be finite and positive");
+        const double minimum_duration = jump_policy::kCrouchSeconds + push_duration()
+                                     + 2. * release_velocity() / 9.81;
+        if (request_duration_ < minimum_duration)
+            throw std::invalid_argument(
+                "Jump request duration must cover crouch, push, and flight phases");
     }
 
     void reset() {

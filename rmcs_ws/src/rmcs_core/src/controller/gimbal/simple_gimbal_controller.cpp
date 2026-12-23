@@ -41,6 +41,7 @@ public:
         register_input("/auto_aim/control_direction", auto_aim_control_direction_, false);
         register_input("/wheel_leg/recovery/yaw_align_active", recovery_yaw_active_, false);
         register_input("/gimbal/yaw/angle", recovery_yaw_, false);
+        register_input("/predefined/timestamp", timestamp_);
 
         register_output("/gimbal/yaw/control_angle_error", yaw_angle_error_, nan_);
         register_output("/gimbal/pitch/control_angle_error", pitch_angle_error_, nan_);
@@ -62,8 +63,8 @@ public:
 
         if (has_parameter("yaw_upper_limit"))
             two_axis_gimbal_solver.enable_yaw_limit(
-                *this, get_parameter("yaw_upper_limit").as_double(),
-                get_parameter("yaw_lower_limit").as_double());
+                get_parameter("yaw_upper_limit").as_double(),
+                get_parameter("yaw_lower_limit").as_double(), recovery_yaw_);
     }
 
     void update() override {
@@ -88,8 +89,7 @@ public:
         if (recovery_yaw_active_.ready() && *recovery_yaw_active_) {
             two_axis_gimbal_solver.update(TwoAxisGimbalSolver::SetDisabled());
             const double now =
-                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-                    .count();
+                std::chrono::duration<double>(timestamp_->time_since_epoch()).count();
             return {
                 recovery_yaw_.ready() ? recovery_yaw_alignment_.update(*recovery_yaw_, now) : nan_,
                 nan_};
@@ -142,6 +142,7 @@ private:
     InputInterface<Eigen::Vector3d> auto_aim_control_direction_;
     InputInterface<bool> recovery_yaw_active_;
     InputInterface<double> recovery_yaw_;
+    InputInterface<std::chrono::steady_clock::time_point> timestamp_;
     chassis::wheel_leg::RecoveryYawAlignment recovery_yaw_alignment_;
 
     TwoAxisGimbalSolver two_axis_gimbal_solver;

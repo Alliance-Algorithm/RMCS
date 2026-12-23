@@ -154,13 +154,13 @@ public:
         }
         if (!arming_deadline_) {
             arming_deadline_ = now + arming_timeout_;
-            arming_sequence_ = status_sequence_;
+            arming_sequence_ = received_sequence_.load(std::memory_order_acquire);
         }
         if (now >= *arming_deadline_) {
             fault_latched_ = true;
             return generate_disable_command();
         }
-        if (state_ == State::kEnabled && status_sequence_ != arming_sequence_) {
+        if (state_ == State::kEnabled && status_sequence_ > arming_sequence_) {
             arming_ = false;
             return generate_torque_command(torque);
         }
@@ -170,7 +170,7 @@ public:
             return generate_enable_command();
         if (!error_cleared_) {
             error_cleared_ = true;
-            arming_sequence_ = status_sequence_;
+            arming_sequence_ = received_sequence_.load(std::memory_order_acquire);
             return generate_clear_error_command();
         }
         return generate_disable_command();

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -156,10 +157,11 @@ public:
         const CanPacket8 can_packet{can_data};
         const auto command = std::to_integer<uint8_t>(can_data[0]);
         if (command == 0x9A || command == 0x9B) {
-            status1_packet_.store(can_packet, std::memory_order_relaxed);
             const auto received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          LkMotorDriveScheduler::Clock::now().time_since_epoch())
                                          .count();
+            const std::lock_guard lock{status1_mutex_};
+            status1_packet_.store(can_packet, std::memory_order_relaxed);
             status1_received_ns_.store(received_ns, std::memory_order_release);
         } else if (command == 0x9C || (command >= 0xA0 && command <= 0xA8)) {
             // Status 1 has no encoder or velocity fields; keep it out of status 2.
@@ -195,10 +197,14 @@ public:
                        feedback.current_centiamp, feedback.motor_state, feedback.error_state};
     }
 
-    Status1 status1() const {
+    std::pair<Status1, std::int64_t> status1_snapshot() const {
+        const std::lock_guard lock{status1_mutex_};
         auto packet = status1_packet_.load(std::memory_order_relaxed);
-        return parse_status1(packet.as_bytes()).value_or(Status1{});
+        const auto received_ns = status1_received_ns_.load(std::memory_order_acquire);
+        return {parse_status1(packet.as_bytes()).value_or(Status1{}), received_ns};
     }
+
+    Status1 status1() const { return status1_snapshot().first; }
 
     LkMotorDriveScheduler::Phase drive_phase() const {
         return drive_phase_.load(std::memory_order_relaxed);
@@ -338,8 +344,7 @@ public:
     std::optional<CanPacket8> generate_drive_command(
         bool requested,
         LkMotorDriveScheduler::Clock::time_point now = LkMotorDriveScheduler::Clock::now()) {
-        const auto received_ns = status1_received_ns_.load(std::memory_order_acquire);
-        const auto status = status1();
+        const auto [status, received_ns] = status1_snapshot();
         const LkMotorDriveScheduler::Feedback feedback{
             .valid = received_ns > 0,
             .motor_state = status.motor_state,
@@ -622,6 +627,7 @@ private:
 
     // Status
     std::atomic<CanPacket8> can_packet_{CanPacket8{uint64_t{0}}};
+    mutable std::mutex status1_mutex_;
     std::atomic<CanPacket8> status1_packet_{CanPacket8{uint64_t{0}}};
     std::atomic<int64_t> status1_received_ns_{0};
 
@@ -629,7 +635,7 @@ private:
     std::atomic<LkMotorDriveScheduler::Phase> drive_phase_{LkMotorDriveScheduler::Phase::kDisabled};
 
     int64_t multi_turn_encoder_count_ = 0;
-    int last_raw_angle_ = 0;
+    std::atomic<int> last_raw_angle_{0};
 
     double angle_;
     double torque_;

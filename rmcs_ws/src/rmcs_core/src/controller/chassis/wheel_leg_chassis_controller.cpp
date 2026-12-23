@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
 
 #include <eigen3/Eigen/Geometry>
 #include <rclcpp/node.hpp>
@@ -44,6 +45,12 @@ public:
         node::param_or("following_velocity_kd", following_velocity_controller_.kd, 0.);
         following_velocity_controller_.output_min = -yaw_rate_max_;
         following_velocity_controller_.output_max = yaw_rate_max_;
+        if (!std::isfinite(vx_max_) || vx_max_ < 0.)
+            throw std::invalid_argument("vx_max must be finite and non-negative");
+        if (!std::isfinite(height_min_) || !std::isfinite(height_max_)
+            || height_min_ > height_max_)
+            throw std::invalid_argument(
+                "command_height_min and command_height_max must be finite with min <= max");
 
         register_input("/remote/joystick/right", right_);
         register_input("/remote/switch/right", switch_right_);

@@ -31,10 +31,11 @@ public:
     }
 
     void enable_yaw_limit(
-        rmcs_executor::Component& component, double yaw_upper_limit, double yaw_lower_limit) {
+        double yaw_upper_limit, double yaw_lower_limit,
+        const rmcs_executor::Component::InputInterface<double>& yaw_angle) {
         yaw_cw_max_ = yaw_upper_limit;
         yaw_cw_min_ = yaw_lower_limit;
-        component.register_input("/gimbal/yaw/angle", gimbal_yaw_angle_);
+        yaw_angle_input_ = &yaw_angle;
     }
 
     class SetDisabled : public Operation {
@@ -175,11 +176,12 @@ private:
     }
 
     void clamp_yaw_limit(YawLink::DirectionVector& control_direction) {
-        if (!gimbal_yaw_angle_.ready())
+        const auto& yaw_angle = yaw_angle_input_ ? *yaw_angle_input_ : gimbal_yaw_angle_;
+        if (!yaw_angle.ready())
             return;
 
         constexpr double two_pi = 2 * std::numbers::pi;
-        double cw = std::fmod(two_pi - *gimbal_yaw_angle_, two_pi);
+        double cw = std::fmod(two_pi - *yaw_angle, two_pi);
         if (cw < 0)
             cw += two_pi;
 
@@ -218,6 +220,7 @@ private:
     double yaw_cw_min_ = 0.;
     double yaw_cw_max_ = 0.;
     rmcs_executor::Component::InputInterface<double> gimbal_yaw_angle_;
+    const rmcs_executor::Component::InputInterface<double>* yaw_angle_input_ = nullptr;
 
     OdomImu::DirectionVector yaw_axis_filtered_{Eigen::Vector3d::UnitZ()};
 

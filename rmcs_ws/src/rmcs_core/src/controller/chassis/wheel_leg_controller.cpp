@@ -165,9 +165,7 @@ public:
         if (*update_rate_ != 1000. || *policy_rate_ != 50.)
             throw std::invalid_argument(
                 "Wheel-leg recovery requires a 1000 Hz executor and 50 Hz policy");
-        if (wheel_leg::jump_policy::kDeploymentContractSha256
-                != "8ce02510cc775eb5c8ab1118aa2830d6eb8a5c2cd4c4d30a967b5c329c092102"
-            || moving_jump_vx_max_ > 2.0 || jump_vx_rate_ != 2.0)
+        if (moving_jump_vx_max_ > 2.0 || jump_vx_rate_ != 2.0)
             throw std::runtime_error(
                 "Compiled control parameters do not match the wheel-leg policy");
     }
@@ -340,6 +338,8 @@ private:
         if (*state_ == static_cast<int>(State::kWaiting)) {
             if (!*control_ready_ || !valid_feedback()) {
                 *recovery_yaw_active_ = false;
+                if (!*control_ready_)
+                    support_observer_.cancel_probe();
                 return false;
             }
             *recovery_yaw_active_ = true;
@@ -378,6 +378,7 @@ private:
             *step_up_phase_ = 0;
             write_torque(wheel_leg::JointVector{});
             *action_applied_ = false;
+            support_observer_.cancel_probe();
             if (++drive_loss_ticks_ >= kDriveLossTicks)
                 fail("drive or IMU readiness lost");
             return false;
@@ -446,8 +447,6 @@ private:
             air_tuck_.reset();
             publish_tuck({});
         }
-        *jump_active_ = jump_.active();
-        *jump_elapsed_ = jump_.elapsed(time);
     }
 
     void update_command() {
@@ -455,11 +454,16 @@ private:
         if (last_command_tick_ && *update_count_ - *last_command_tick_ < divisor)
             return;
         last_command_tick_ = *update_count_;
+        const auto publish_jump_context = [this] {
+            *jump_active_ = jump_.active();
+            *jump_elapsed_ = jump_.elapsed(now());
+        };
         if (*state_ == static_cast<int>(State::kRecovering)) {
             policy_command_->setZero();
             *policy_height_ = step_up_height_override_active_
                                 ? wheel_leg::jump_policy::kHeightMin
                                 : wheel_leg::jump_policy::kStandingHeight;
+            publish_jump_context();
             return;
         }
         if (!control_velocity_->vector.allFinite() || !std::isfinite(*control_height_)) {
@@ -476,6 +480,7 @@ private:
             jump_velocity_ += std::clamp(requested - jump_velocity_, -step, step);
             *policy_command_ = Eigen::Vector3d{jump_velocity_, 0., 0.};
             *policy_height_ = jump_.height(now());
+            publish_jump_context();
             return;
         }
         const double vx =
@@ -499,6 +504,7 @@ private:
                 wheel_leg::jump_policy::kHeightMax)
                 - *policy_height_,
             -step, step);
+        publish_jump_context();
     }
 
     bool update_action(bool* accepted_new = nullptr) {
@@ -549,8 +555,11 @@ private:
             recovery_.reset(feedback.q);
             recovery_started_ = true;
         }
+        auto capture_limits = wheel_leg::RecoveryCaptureLimits{};
+        capture_limits.min_height = recovery_config_.dynamic_capture_height_min;
+        capture_limits.max_height = recovery_config_.dynamic_capture_height_max;
         *recovery_blockers_ = wheel_leg::recovery_capture_blockers(
-            feedback, *acceleration_, recovery_config_.support);
+            feedback, *acceleration_, recovery_config_.support, capture_limits);
         *recovery_capture_ready_ = *recovery_blockers_ == 0;
         feedback.rl_capture_ready = *recovery_capture_ready_ && have_target_;
         const auto& command = recovery_.update(feedback);

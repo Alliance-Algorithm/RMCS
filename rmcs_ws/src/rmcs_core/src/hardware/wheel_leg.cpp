@@ -515,11 +515,11 @@ private:
                 monitor_.tick("Chassis::Can0", can_id);
             } else if (can == Spec::kCans.kCan1) {
                 if (can_id == chassis_left_hip_motor_.master_id()) {
-                    feedback_.tick(3);
-                    store_motor_status(chassis_left_hip_motor_, data.can_data, 0);
+                    if (store_motor_status(chassis_left_hip_motor_, data.can_data, 0))
+                        feedback_.tick(3);
                 } else if (can_id == chassis_right_hip_motor_.master_id()) {
-                    feedback_.tick(4);
-                    store_motor_status(chassis_right_hip_motor_, data.can_data, 2);
+                    if (store_motor_status(chassis_right_hip_motor_, data.can_data, 2))
+                        feedback_.tick(4);
                 } else if (can_id == front_height_tof_.recv_id()) {
                     front_height_tof_.store_status(data.can_data);
                 } else if (can_id == chassis_height_tof_.recv_id()) {
@@ -528,11 +528,11 @@ private:
                 monitor_.tick("Chassis::Can1", can_id);
             } else if (can == Spec::kCans.kCan2) {
                 if (can_id == chassis_left_knee_motor_.master_id()) {
-                    feedback_.tick(5);
-                    store_motor_status(chassis_left_knee_motor_, data.can_data, 1);
+                    if (store_motor_status(chassis_left_knee_motor_, data.can_data, 1))
+                        feedback_.tick(5);
                 } else if (can_id == chassis_right_knee_motor_.master_id()) {
-                    feedback_.tick(6);
-                    store_motor_status(chassis_right_knee_motor_, data.can_data, 3);
+                    if (store_motor_status(chassis_right_knee_motor_, data.can_data, 3))
+                        feedback_.tick(6);
                 }
                 monitor_.tick("Chassis::Can2", can_id);
             } else if (can == Spec::kCans.kCan3) {
@@ -544,14 +544,15 @@ private:
             }
         }
 
-        void store_motor_status(auto& motor, std::span<const std::byte> data, std::size_t index) {
+        bool store_motor_status(auto& motor, std::span<const std::byte> data, std::size_t index) {
             if constexpr (std::is_same_v<decltype(motor.store_status(data)), bool>) {
                 if (!motor.store_status(data))
-                    return;
+                    return false;
             } else {
                 motor.store_status(data);
             }
             motor_received_ns_[index].store(steady_ns(), std::memory_order_relaxed);
+            return true;
         }
 
         static std::uint64_t steady_ns() {

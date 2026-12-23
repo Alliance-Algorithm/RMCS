@@ -102,7 +102,8 @@ int recovery_capture_blockers(
         if (relative < limits.hinge_min[side] || relative > limits.hinge_max[side])
             blockers |= kCaptureHinge;
     }
-    if (feedback.estimated_height < limits.min_height)
+    if (feedback.estimated_height < limits.min_height
+        || feedback.estimated_height > limits.max_height)
         blockers |= kCaptureHeight;
     if (acceleration.dot(-g) < 6.)
         blockers |= kCaptureSupportingAcceleration;
@@ -299,6 +300,8 @@ bool JointReferenceRecoveryController::folded_() const {
 }
 
 void JointReferenceRecoveryController::enter_(JointReferenceRecoveryPhase phase) {
+    if (phase_ == JointReferenceRecoveryPhase::kFailed)
+        return;
     phase_ = phase;
     phase_ticks_ = 0;
     durations_.phase = 0.0;
@@ -398,6 +401,10 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
         && (config_.dt == 0.005 ? static_cast<double>(elapsed_ticks_) * config_.dt
                                 : elapsed_seconds_ + 1e-12)
                >= initial_release_seconds_) {
+        if (phase_ == JointReferenceRecoveryPhase::kFailed) {
+            publish_();
+            return command_;
+        }
         if (config_.dt == 0.001) {
             // The portion spent releasing cannot also advance the active script.
             // Preserve route selection in this update, even at an exact boundary.
@@ -440,7 +447,8 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
         overturning_ = true;
         script_budget_seconds_ = 12.0;
     }
-    if (overturning_ && phase_ != JointReferenceRecoveryPhase::kSelect && tilt < radians(30.0)) {
+    if (enabled_ && overturning_ && phase_ != JointReferenceRecoveryPhase::kSelect
+        && phase_ != JointReferenceRecoveryPhase::kFailed && tilt < radians(30.0)) {
         overturning_ = false;
         start_upright_(
             !feedback.support
@@ -859,8 +867,10 @@ void JointReferenceRecoveryController::update_transitions_(
             enter_(JointReferenceRecoveryPhase::kPrepare);
     }
     if (!plant_capture && !upright_squat_escape && planting && !planted
-        && phase_reached_(step, 2.5))
+        && phase_reached_(step, 2.5)) {
         fail_(3);
+        return;
+    }
     const bool orbit_contact = orbiting && feedback.support && tilt < radians(145.0)
                             && height > 0.12f && orbit_angle_ > 3.7f;
     if (orbit_contact)

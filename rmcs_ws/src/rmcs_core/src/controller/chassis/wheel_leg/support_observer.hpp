@@ -29,6 +29,9 @@ public:
     explicit ClosedChainSupportObserver(
         std::array<ClosedChainLegGeometry, 2> geometry, double period_seconds = 0.005);
     void reset();
+    // Discard a pending probe pulse and support evidence after the caller stops
+    // driving probe torque (e.g. control readiness loss).
+    void cancel_probe();
     JointReferenceRecoveryFeedback observe(
         const JointReferenceRecoveryVector6& q, const JointReferenceRecoveryVector6& dq,
         const Eigen::Vector3d& gravity, const Eigen::Vector3d& gyro,
@@ -44,6 +47,7 @@ public:
     Eigen::Vector2d probe_command(bool scripted_and_released, double elapsed_seconds);
 
 private:
+    void clear_probe_();
     std::array<ClosedChainLegGeometry, 2> geometry_;
     Eigen::Matrix<float, 6, 1> q_ = Eigen::Matrix<float, 6, 1>::Zero();
     Eigen::Matrix<float, 6, 1> last_raw_ = Eigen::Matrix<float, 6, 1>::Zero();
