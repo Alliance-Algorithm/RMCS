@@ -59,10 +59,14 @@ cmake_args=(
 CLICOLOR_FORCE=1 NINJA_STATUS="" \
     colcon build "${colcon_args[@]}" "$@" --cmake-args "${cmake_args[@]}" || exit $?
 
+workspace="$(pwd -P)"
+links_file="$(mktemp)"
+trap 'rm -f "${links_file}"' EXIT
+find install -xtype l -print0 > "${links_file}" || exit $?
 while IFS= read -r -d '' link; do
     target=$(readlink -- "$link")
-    if [[ "$target" == "${PWD}/src/"* ]]; then
+    if [[ "$target" == "${workspace}/src/"* ]]; then
         rm -- "$link" || exit $?
         echo "> Removed stale install symlink: $link"
     fi
-done < <(find install -xtype l -print0)
+done < "${links_file}"
