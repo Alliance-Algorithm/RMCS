@@ -98,12 +98,6 @@ rl_bridge:
 wheel_leg_controller:
   ros__parameters:
     jump_requests_enabled: true
-    # Experimental one-shot tuck after IMU-confirmed unloading.
-    jump_air_tuck_enabled: false
-    jump_air_tuck_fraction: 1.0
-    jump_air_pitch_gain: 1.20
-    jump_air_pitch_rate_gain_s: 0.032
-    jump_air_pitch_limit_rad: 0.14
     # Impact-triggered 20 cm L-trajectory step-up (default false in C++).
     step_up_enabled: true
     step_up_height_m: 0.20
@@ -441,21 +435,3 @@ value_collector:
       - /chassis/buffercap/voltage
       - /chassis/tof/chassis_height/distance
       - /chassis/tof/front_height/distance
-      # AirTuck phase 0 idle, 1 push, 2 candidate, 3 ramp, 4 hold, 5 release, 6 stopped.
-      # Exit 0 none, 1 complete, 2 load, 3 invalid, 4 timeout, 5 recovery, 6 readiness.
-      # Times in seconds from jump request or durations. Pairs are left/right, torque in Nm.
-      - /wheel_leg/air_tuck/phase
-      - /wheel_leg/air_tuck/exit_reason
-      - /wheel_leg/air_tuck/confirmed
-      - /wheel_leg/air_tuck/unload_start
-      - /wheel_leg/air_tuck/confirmed_at
-      - /wheel_leg/air_tuck/air_elapsed
-      - /wheel_leg/air_tuck/flight_estimate
-      - /wheel_leg/air_tuck/remaining
-      - /wheel_leg/air_tuck/entry
-      - /wheel_leg/air_tuck/tuck_weight
-      - /wheel_leg/air_tuck/release_progress
-      - /wheel_leg/air_tuck/pitch_correction
-      - /wheel_leg/air_tuck/spring_torque
-      - /wheel_leg/air_tuck/brake_torque
-      - /wheel_leg/air_tuck/limit_guard

@@ -16,7 +16,6 @@
 #include <rmcs_msgs/wheel_leg_rl_state.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
-#include "wheel_leg/air_tuck.hpp"
 #include "wheel_leg/joint_control.hpp"
 #include "wheel_leg/jump.hpp"
 #include "wheel_leg/recovery.hpp"
@@ -42,12 +41,6 @@ public:
               node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration),
               node::param_or("jump_min_apex", wheel_leg::jump_policy::kMinimumApex),
               node::param_or("jump_max_apex", wheel_leg::jump_policy::kMaximumApex))
-        , air_tuck_(wheel_leg::AirTuck::Config{
-              .enabled = node::param_or("jump_air_tuck_enabled", false),
-              .fraction = node::param_or("jump_air_tuck_fraction", 1.0),
-              .pitch_gain = node::param_or("jump_air_pitch_gain", 1.20),
-              .pitch_rate_gain_s = node::param_or("jump_air_pitch_rate_gain_s", 0.032),
-              .pitch_limit_rad = node::param_or("jump_air_pitch_limit_rad", 0.14)})
         , step_up_(wheel_leg::StepUpController::Config{
               .enabled = node::param_or("step_up_enabled", false),
               .step_h_m = node::param_or("step_up_height_m", 0.20),
@@ -126,24 +119,6 @@ public:
         register_output("/wheel_leg/rl/input/command", policy_command_, Eigen::Vector3d::Zero());
         register_output(
             "/wheel_leg/rl/input/height", policy_height_, wheel_leg::jump_policy::kStandingHeight);
-        register_output("/wheel_leg/air_tuck/phase", tuck_phase_, int{});
-        register_output("/wheel_leg/air_tuck/exit_reason", tuck_exit_reason_, int{});
-        register_output("/wheel_leg/air_tuck/confirmed", tuck_confirmed_, bool{});
-        register_output("/wheel_leg/air_tuck/unload_start", tuck_unload_start_, double{});
-        register_output("/wheel_leg/air_tuck/confirmed_at", tuck_confirmed_at_, double{});
-        register_output("/wheel_leg/air_tuck/air_elapsed", tuck_air_elapsed_, double{});
-        register_output("/wheel_leg/air_tuck/flight_estimate", tuck_flight_estimate_, double{});
-        register_output("/wheel_leg/air_tuck/remaining", tuck_remaining_, double{});
-        register_output("/wheel_leg/air_tuck/entry", tuck_entry_, double{});
-        register_output("/wheel_leg/air_tuck/tuck_weight", tuck_weight_, double{});
-        register_output("/wheel_leg/air_tuck/release_progress", tuck_release_progress_, double{});
-        register_output("/wheel_leg/air_tuck/pitch_correction", tuck_pitch_correction_, double{});
-        register_output(
-            "/wheel_leg/air_tuck/spring_torque", tuck_spring_torque_, std::array<double, 2>{});
-        register_output(
-            "/wheel_leg/air_tuck/brake_torque", tuck_brake_torque_, std::array<double, 2>{});
-        register_output(
-            "/wheel_leg/air_tuck/limit_guard", tuck_limit_guard_, std::array<double, 2>{});
         register_output("/wheel_leg/jump/active", jump_active_, false);
         register_output("/wheel_leg/jump/apex", jump_apex_, jump_.apex());
         register_output("/wheel_leg/jump/elapsed", jump_elapsed_, 0.);
@@ -213,8 +188,6 @@ public:
         } else if (have_target_ && (pd_due || new_action)) {
             update_torque();
         }
-        if (jump_.active())
-            publish_tuck(air_tuck_.trace());
     }
 
 private:
@@ -283,28 +256,8 @@ private:
         last_command_tick_.reset();
     }
 
-    void publish_tuck(const wheel_leg::AirTuck::Trace& trace) {
-        *tuck_phase_ = trace.phase;
-        *tuck_exit_reason_ = static_cast<int>(trace.exit);
-        *tuck_confirmed_ = trace.confirmed;
-        *tuck_unload_start_ = trace.unload_start;
-        *tuck_confirmed_at_ = trace.confirmed_at;
-        *tuck_air_elapsed_ = trace.air_elapsed;
-        *tuck_flight_estimate_ = trace.flight_estimate;
-        *tuck_remaining_ = trace.remaining;
-        *tuck_entry_ = trace.entry;
-        *tuck_weight_ = trace.tuck_weight;
-        *tuck_release_progress_ = trace.release_progress;
-        *tuck_pitch_correction_ = trace.pitch_correction;
-        *tuck_spring_torque_ = trace.spring_torque;
-        *tuck_brake_torque_ = trace.brake_torque;
-        *tuck_limit_guard_ = trace.limit_guard;
-    }
-
     void reset_jump() {
         jump_.reset();
-        air_tuck_.reset();
-        publish_tuck({});
         jump_velocity_ = 0.;
         jump_airborne_seen_ = false;
         jump_landing_settle_acc_s_ = 0.;
@@ -363,16 +316,7 @@ private:
             fail("wheel-leg state estimate invalid");
             return false;
         } else if (!*control_ready_) {
-            const bool interrupted =
-                jump_.active()
-                || *tuck_exit_reason_ == static_cast<int>(wheel_leg::AirTuck::Exit::kReadiness);
             reset_jump();
-            if (interrupted) {
-                wheel_leg::AirTuck::Trace stopped{};
-                stopped.phase = 6;
-                stopped.exit = wheel_leg::AirTuck::Exit::kReadiness;
-                publish_tuck(stopped);
-            }
             step_up_.reset();
             *step_up_active_ = false;
             *step_up_phase_ = 0;
@@ -432,20 +376,10 @@ private:
             && !rmcs_msgs::is_spining(*control_mode_)
             && gravity_->z() < -std::cos(std::numbers::pi / 15.) && gyro_->norm() < .8
             && jump_.request(time)) {
-            air_tuck_.reset();
             jump_velocity_ = control_velocity_->vector.x();
             jump_airborne_seen_ = false;
             jump_landing_settle_acc_s_ = 0.;
             last_jump_update_time_ = time;
-        }
-        if (jump_.active()) {
-            air_tuck_.observe(
-                jump_.phase(time), jump_.elapsed(time), *position_, acceleration_->norm(),
-                -acceleration_->dot(*gravity_), *policy_valid_ && *healthy_
-                    && *state_ == static_cast<int>(State::kRunning));
-        } else {
-            air_tuck_.reset();
-            publish_tuck({});
         }
     }
 
@@ -665,7 +599,6 @@ private:
         auto legs = wheel_leg::paired_targets(
             {target[0], target[1], target[2], target[3]}, {q[0], q[1], q[2], q[3]},
             wheel_leg::jump_target_bounds(jump_.active()));
-        air_tuck_.apply(legs, q, *velocity_, gravity_->x(), gyro_->y(), jump_velocity_);
         std::copy(legs.begin(), legs.end(), target.begin());
         const double t_now = now();
         const double dt_pd = last_pd_time_ ? std::clamp(t_now - *last_pd_time_, 0., 0.05) : 0.;
@@ -679,12 +612,7 @@ private:
             active_kp[i] = leg_pd_.kp[i] + jump_pd_blend_ * (jump_leg_pd_.kp[i] - leg_pd_.kp[i]);
             active_kd[i] = leg_pd_.kd[i] + jump_pd_blend_ * (jump_leg_pd_.kd[i] - leg_pd_.kd[i]);
         }
-        auto torque = wheel_leg::pd_torque(target, q, *velocity_, active_kp, active_kd);
-        const auto extra = air_tuck_.spring_torque(
-            {q[0], q[1], q[2], q[3]}, legs, {torque[0], torque[1], torque[2], torque[3]},
-            jump_.phase(now()) == wheel_leg::JumpCommand::Phase::kFlight);
-        for (std::size_t i = 0; i < extra.size(); ++i)
-            torque[i] += extra[i];
+        const auto torque = wheel_leg::pd_torque(target, q, *velocity_, active_kp, active_kd);
         write_torque(wheel_leg::limit_torque(torque, *position_));
         *applied_action_ = pending_history_;
         *action_applied_ = true;
@@ -716,21 +644,6 @@ private:
     OutputInterface<bool> policy_enable_, action_applied_;
     OutputInterface<Eigen::Vector3d> policy_command_;
     OutputInterface<double> policy_height_;
-    OutputInterface<int> tuck_phase_;
-    OutputInterface<int> tuck_exit_reason_;
-    OutputInterface<bool> tuck_confirmed_;
-    OutputInterface<double> tuck_unload_start_;
-    OutputInterface<double> tuck_confirmed_at_;
-    OutputInterface<double> tuck_air_elapsed_;
-    OutputInterface<double> tuck_flight_estimate_;
-    OutputInterface<double> tuck_remaining_;
-    OutputInterface<double> tuck_entry_;
-    OutputInterface<double> tuck_weight_;
-    OutputInterface<double> tuck_release_progress_;
-    OutputInterface<double> tuck_pitch_correction_;
-    OutputInterface<std::array<double, 2>> tuck_spring_torque_;
-    OutputInterface<std::array<double, 2>> tuck_brake_torque_;
-    OutputInterface<std::array<double, 2>> tuck_limit_guard_;
     OutputInterface<bool> jump_active_;
     OutputInterface<double> jump_apex_, jump_elapsed_;
     OutputInterface<wheel_leg::JointVector> applied_action_;
@@ -753,7 +666,6 @@ private:
     std::size_t ticks_since_action_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_, last_command_tick_;
     wheel_leg::JumpCommand jump_;
-    wheel_leg::AirTuck air_tuck_;
     wheel_leg::StepUpController step_up_;
     const wheel_leg::JointReferenceRecoveryConfig recovery_config_;
     wheel_leg::JointReferenceRecoveryController recovery_{recovery_config_};
