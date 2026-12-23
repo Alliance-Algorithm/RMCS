@@ -118,14 +118,14 @@ private:
             , bmi088_(
                   device::Bmi088Ekf::Config{
                       .body_to_sensor = chassis_body_to_sensor(),
-                      .sensor_position_body_m = {0.0, 0.0, -0.124},
+                      .sensor_position_body_m = {0.02744, -0.0089, -0.124},
                       .angular_acceleration_filter_tau_s = 0.025,
                       .stationary_bias_window_s = 5.0,
                       .gyro_bias_rad_per_sec = load_gyro_bias(wheel_leg),
                       .ekf_config =
                           {
                               .process_noise = 2.0e-4 * filter::ImuEkf::Mat3::Identity(),
-                              .measurement_noise = 0.5 * filter::ImuEkf::Mat3::Identity(),
+                              .measurement_noise = 20.0 * filter::ImuEkf::Mat3::Identity(),
                           },
                   }) {
             using namespace device;

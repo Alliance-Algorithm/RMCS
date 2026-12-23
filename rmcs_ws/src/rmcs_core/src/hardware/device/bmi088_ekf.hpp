@@ -185,7 +185,7 @@ public:
             ekf_.inflate_attitude_uncertainty_to_initial();
 
         while (pending_accel_sample_) {
-            const auto& accel_sample_time = pending_accel_sample_->sample_time;
+            const auto accel_sample_time = pending_accel_sample_->sample_time;
             if (accel_sample_time < ekf_state_time_ || accel_sample_time > sample_time)
                 break;
 
@@ -213,6 +213,7 @@ public:
                 if (correction)
                     diagnostics->chi_square = correction->chi_square();
             }
+            pending_accel_sample_.reset();
             if (!correction || correction->chi_square() >= 3.0)
                 break;
             if (!ekf_.correct(*correction))
@@ -220,7 +221,6 @@ public:
             if (diagnostics)
                 diagnostics->correction_applied = true;
 
-            pending_accel_sample_ = std::nullopt;
             break;
         }
 
