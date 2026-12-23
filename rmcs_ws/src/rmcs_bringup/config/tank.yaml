@@ -14,12 +14,15 @@ rmcs_executor:
     update_rate: 1000.0
     components:
       - rmcs_core::hardware::Tank -> tank
+      - rmcs_core::controller::mode::TankModeController -> tank_mode_controller
 
       - rmcs_core::controller::chassis::TankChassisController -> tank_chassis_controller
       - rmcs_core::controller::chassis::SteeringWheelController -> steering_wheel_controller
       - rmcs_core::controller::chassis::TankStabilizingController -> tank_stabilizing_controller
 
-      - rmcs_core::controller::gimbal::TankGimbalController -> tank_gimbal_controller
+      # - rmcs_core::controller::gimbal::TankGimbalController -> tank_gimbal_controller
+      - rmcs_core::controller::identification::SweptFrequencyController -> bottom_yaw_sweep
+      - rmcs_core::controller::identification::SweptFrequencyController -> top_yaw_sweep
 
       - rmcs_core::controller::arm::ArmConfig -> arm_config
       - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
@@ -259,7 +262,6 @@ gripper_knob:
     open_torque: -0.15
     stall_angle: 0.3
     stall_ticks: 250
-    knob_deadzone: 0.7
 
 tank_gimbal_controller:
   ros__parameters:
@@ -298,6 +300,56 @@ tank_gimbal_controller:
     bottom_yaw_velocity_kp: 0.6
     bottom_yaw_velocity_ki: 0.0
     bottom_yaw_velocity_kd: 0.0
+
+bottom_yaw_sweep:
+  ros__parameters:
+    target: /gimbal/bottom_yaw
+    sweep: true          # 改扫小 yaw 时把这里改为 false
+    pid: true            # 叠加柔和位置环防跑飞/缠线
+    logarithmic: true
+    dc_offset: 0.0
+
+    start_freq: 0.5      # Hz
+    end_freq: 40.0       # Hz
+    duration: 20.0       # s
+    amplitude: 0.5       # N·m，先从小幅值试探，确认安全再加
+
+    setpoint: 0.0        # rad
+    position_kp: 6.0
+    position_ki: 0.0
+    position_kd: 0.0
+    position_output_min: -4.0
+    position_output_max: 4.0
+    velocity_kp: 0.6
+    velocity_ki: 0.0
+    velocity_kd: 0.0
+    velocity_output_min: -5.0
+    velocity_output_max: 5.0
+
+top_yaw_sweep:
+  ros__parameters:
+    target: /gimbal/top_yaw
+    sweep: false         # 改扫小 yaw 时把这里改为 true
+    pid: true
+    logarithmic: true
+    dc_offset: 0.0
+
+    start_freq: 0.5      # Hz
+    end_freq: 40.0       # Hz
+    duration: 20.0       # s
+    amplitude: 0.3       # N·m，小 yaw 有限位 [-0.97, 0.498]，务必从小幅值开始
+
+    setpoint: 0.0        # rad（确认机械中位在限位区间内）
+    position_kp: 8.0
+    position_ki: 0.0
+    position_kd: 0.0
+    position_output_min: -4.0
+    position_output_max: 4.0
+    velocity_kp: 0.6
+    velocity_ki: 0.0
+    velocity_kd: 0.0
+    velocity_output_min: -3.0
+    velocity_output_max: 3.0
 
 gimbal_position:
   ros__parameters:

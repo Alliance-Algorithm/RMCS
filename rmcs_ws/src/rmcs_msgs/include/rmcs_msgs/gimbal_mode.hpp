@@ -12,6 +12,7 @@ enum class GimbalMode : uint8_t {
     // Encoder closed-loop gimbal position.
     // No drift, but only works when the chassis is stationary.
     ENCODER = 1,
+    None = 2,
 };
 
 }

@@ -63,6 +63,7 @@ constexpr auto to_string(GimbalMode mode) noexcept -> const char* {
     switch (mode) {
     case GimbalMode::IMU: return "IMU";
     case GimbalMode::ENCODER: return "ENCODER";
+    case GimbalMode::None: return "NONE";
     }
     return "INVALID";
 }

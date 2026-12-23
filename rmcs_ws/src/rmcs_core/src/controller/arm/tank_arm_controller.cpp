@@ -35,9 +35,9 @@
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/arm_mode.hpp>
 #include <rmcs_msgs/gripper_mode.hpp>
-#include <rmcs_msgs/keyboard.hpp>
 #include <rmcs_msgs/mouse.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/normalize_angle.hpp>
 
 namespace rmcs_core::controller::arm {
@@ -53,7 +53,6 @@ public:
         , num_axis_(get_parameter("num_axis").as_int())
         , mtc_dictionary_(MTC::make_default_dictionary())
         , mtc_recipes_(make_mtc_recipes())
-        , chassis_type_(get_parameter("chassis_type").as_string())
         , mtc_machine_()
         , obstacle_coordinates_map_()
         , obstacle_course_(mtc_machine_.moveit_group_getter().get(), obstacle_coordinates_map_)
@@ -73,10 +72,10 @@ public:
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/mouse/velocity", mouse_velocity_);
         register_input("/remote/mouse", mouse_);
-        register_input("/remote/keyboard", keyboard_);
-        register_input("/remote/rotary_knob_switch", rotary_knob_switch);
 
-        register_output("/arm/mode", arm_mode_);
+        register_input("/tank/priority_mode", priority_mode_);
+        register_input("/arm/mode", arm_mode_);
+        register_input("/arm/gripper_mode", arm_gripper_mode_);
         register_output("/arm/enable_flag", is_arm_enable, false);
 
         register_input("/referee/image_transmission/custom", custom_data_);
@@ -121,8 +120,6 @@ public:
     void update() override {
         auto switch_right = *switch_right_;
         auto switch_left = *switch_left_;
-        auto knob = *rotary_knob_switch;
-        auto keyboard = *keyboard_;
         auto mouse = *mouse_;
         using namespace rmcs_msgs;
 
@@ -155,7 +152,7 @@ public:
         }
 
         if ((switch_left == Switch::DOWN && switch_right == Switch::DOWN)
-            || switch_left == Switch::UNKNOWN) {
+            || switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN) {
             *is_arm_enable = false;
             reset();
             return;
@@ -168,11 +165,8 @@ public:
         gripper_control();
         image_pitch_control();
 
-        last_switch_left_ = switch_left;
-        last_switch_right_ = switch_right;
-        last_rotary_knob_switch_ = knob;
-        last_keyboard_ = keyboard;
         last_mouse_ = mouse;
+        last_arm_gripper_mode_ = *arm_gripper_mode_;
         last_gripper_mode_ = get_gripper_mode();
         last_arm_mode_ = get_arm_mode();
     }
@@ -278,178 +272,72 @@ private:
         };
     }
 
-    void set_arm_mode(rmcs_msgs::ArmMode mode, bool request_mtc = true) {
-        *arm_mode_ = mode;
-        if (request_mtc) {
-            request_trigger_++;
-        }
-    }
     rmcs_msgs::ArmMode get_arm_mode() const { return *arm_mode_; }
 
     void set_gripper_mode(rmcs_msgs::GripperMode mode) { gripper_mode_ = mode; }
     rmcs_msgs::GripperMode get_gripper_mode() const { return gripper_mode_; }
 
+    void apply_image_pitch_offset(rmcs_msgs::ArmMode mode) {
+        using rmcs_msgs::ArmMode;
+        switch (mode) {
+        case ArmMode::Auto_Walk: image_pitch_theta1_offset_ = 0.56; break;
+        case ArmMode::Auto_Down_Stairs: image_pitch_theta1_offset_ = 0.70; break;
+        case ArmMode::Auto_Up_Two_Stairs:
+        case ArmMode::Auto_Up_One_Stairs:
+        case ArmMode::Auto_Up_Compensation: image_pitch_theta1_offset_ = 1.2; break;
+        case ArmMode::Auto_Spin: image_pitch_theta1_offset_ = 0.16; break;
+        case ArmMode::Auto_Extract_LF:
+        case ArmMode::Auto_Storage_LF:
+        case ArmMode::Auto_Extract_LB:
+        case ArmMode::Auto_Storage_LB:
+        case ArmMode::Auto_Extract_RB:
+        case ArmMode::Auto_Storage_RB:
+        case ArmMode::Auto_Extract_RF:
+        case ArmMode::Auto_Storage_RF: image_pitch_theta1_offset_ = 0.72; break;
+        case ArmMode::Auto_Five_Mine:
+        case ArmMode::Auto_Three_Mine_First:
+        case ArmMode::Auto_Three_Mine_Second: image_pitch_theta1_offset_ = 0.48; break;
+        case ArmMode::Custome: image_pitch_theta1_offset_ = 0.32; break;
+        default: break;
+        }
+    }
+
     void mode_selection() {
         auto switch_right = *switch_right_;
         auto switch_left = *switch_left_;
-        auto keyboard = *keyboard_;
         auto mouse = *mouse_;
-        auto knob = *rotary_knob_switch;
 
         using namespace rmcs_msgs;
-        if (switch_left == Switch::UP && switch_right == Switch::UP) {
-            if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::UP) {
-                set_arm_mode(rmcs_msgs::ArmMode::DT7_Control_Position, false);
+        const auto commanded_gripper_mode = *arm_gripper_mode_;
+        if (commanded_gripper_mode != last_arm_gripper_mode_) {
+            if (commanded_gripper_mode != GripperMode::None
+                && requested_generation_.load(std::memory_order_acquire) != 0) {
+                cancel_execution();
             }
-        } else if (switch_left == Switch::UP && switch_right == Switch::MIDDLE) {
-            if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::MIDDLE) {
-                set_arm_mode(rmcs_msgs::ArmMode::DT7_Control_Orientation, false);
-            }
-
-        } else if (
-            switch_left == rmcs_msgs::Switch::UP && switch_right == rmcs_msgs::Switch::DOWN) {
-            if (last_switch_left_ != rmcs_msgs::Switch::UP
-                || last_switch_right_ != rmcs_msgs::Switch::DOWN) {
-                set_arm_mode(rmcs_msgs::ArmMode::Auto_Mining);
-            }
+            set_gripper_mode(commanded_gripper_mode);
         }
 
-        else if (switch_left == Switch::DOWN && switch_right == Switch::MIDDLE) {
-            if (joystick_right_->y() > 0.8) {
-                if (requested_generation_.load(std::memory_order_acquire) != 0)
-                    cancel_execution();
-                set_gripper_mode(rmcs_msgs::GripperMode::Open);
-            }
-            if (joystick_right_->y() < -0.8) {
-                if (requested_generation_.load(std::memory_order_acquire) != 0)
-                    cancel_execution();
-                set_gripper_mode(rmcs_msgs::GripperMode::Close);
-            }
-        }
-
-        else if (switch_left == Switch::DOWN && switch_right == Switch::UP) {
-            if (knob != last_rotary_knob_switch_) {
-                if (knob == Switch::UP) {
-                    image_pitch_theta1_offset_ = 1.2;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Up_Two_Stairs);
-                } else if (knob == Switch::DOWN) {
-                    image_pitch_theta1_offset_ = 0.70;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Up_Two_Stairs);
+        if (*priority_mode_ == PriorityMode::ARM_PRIORITY) {
+            if (switch_left == Switch::DOWN && switch_right == Switch::UP) {
+                if (mouse.left && !last_mouse_.left) {
+                    image_pitch_theta1_offset_ += 0.08;
                 }
-            }
-            if (keyboard.g && !last_keyboard_.g) {
-                image_pitch_theta1_offset_ = 0.56;
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Walk);
-                } else if (keyboard.shift && !keyboard.ctrl) {
-                    image_pitch_theta1_offset_ = 0.70;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Down_Stairs, false);
+                if (mouse.right && !last_mouse_.right) {
+                    image_pitch_theta1_offset_ -= 0.08;
                 }
-            }
-            if (keyboard.b && !last_keyboard_.b) {
-                image_pitch_theta1_offset_ = 0.16;
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    image_pitch_theta1_offset_ = 1.2;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Up_Two_Stairs);
-                } else if (keyboard.shift && !keyboard.ctrl) {
-                    image_pitch_theta1_offset_ = 1.2;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Up_One_Stairs);
-                } else if (!keyboard.shift && keyboard.ctrl) {
-                    image_pitch_theta1_offset_ = 1.2;
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Up_Compensation);
-                }
-            }
-            if (keyboard.w && !last_keyboard_.w) {
-                image_pitch_theta1_offset_ = 0.16;
-                set_arm_mode(rmcs_msgs::ArmMode::Auto_Spin, false);
-            }
-            if (keyboard.e && !last_keyboard_.e) {
-                if (!keyboard.shift && keyboard.ctrl)
-                    set_arm_mode(rmcs_msgs::ArmMode::Calibration);
-                else if (keyboard.shift && !keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Yaw_Close);
-                }
-            }
-            // A: 左前矿仓 (Left Front)
-            if (keyboard.a && !last_keyboard_.a) {
-                image_pitch_theta1_offset_ = 0.72;
-                if (!keyboard.shift && keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Extract_LF);
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Storage_LF);
-                }
-            }
-            // S: 左后矿仓 (Left Back)
-            if (keyboard.s && !last_keyboard_.s) {
-                image_pitch_theta1_offset_ = 0.72;
-                if (!keyboard.shift && keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Extract_LB);
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Storage_LB);
-                }
-            }
-            // D: 右后矿仓 (Right Back)
-            if (keyboard.d && !last_keyboard_.d) {
-                image_pitch_theta1_offset_ = 0.72;
-                if (!keyboard.shift && keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Extract_RB);
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Storage_RB);
-                }
-            }
-            // F: 右前矿仓 (Right Front)
-            if (keyboard.f && !last_keyboard_.f) {
-                image_pitch_theta1_offset_ = 0.72;
-                if (!keyboard.shift && keyboard.ctrl) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Extract_RF);
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Storage_RF);
-                }
-            }
-            if (keyboard.c && !last_keyboard_.c) {
-                image_pitch_theta1_offset_ = 0.48;
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    if (chassis_type_ == "lunar_rover") {
-                        set_arm_mode(rmcs_msgs::ArmMode::Auto_Five_Mine);
-                    } else if (chassis_type_ == "climber") {
-                        set_arm_mode(rmcs_msgs::ArmMode::Auto_Three_Mine_First);
-                    }
-                } else if (!keyboard.ctrl && keyboard.shift && chassis_type_ == "climber") {
-                    set_arm_mode(rmcs_msgs::ArmMode::Auto_Three_Mine_Second);
-                }
-            }
-            if (keyboard.z && !last_keyboard_.z) {
-                if (requested_generation_.load(std::memory_order_acquire) != 0)
-                    cancel_execution();
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    set_gripper_mode(rmcs_msgs::GripperMode::Open);
-                } else if (keyboard.shift && keyboard.ctrl) {
-                    set_gripper_mode(rmcs_msgs::GripperMode::Calibrate);
-                }
-            }
-            if (keyboard.x && !last_keyboard_.x) {
-                if (requested_generation_.load(std::memory_order_acquire) != 0)
-                    cancel_execution();
-                set_gripper_mode(rmcs_msgs::GripperMode::Close);
-            }
-            if (keyboard.r && !last_keyboard_.r) {
-                image_pitch_theta1_offset_ = 0.32;
-                set_arm_mode(rmcs_msgs::ArmMode::Custome, false);
-            }
-            if (mouse.left && !last_mouse_.left) {
-                image_pitch_theta1_offset_ += 0.08;
-            }
-            if (mouse.right && !last_mouse_.right) {
-                image_pitch_theta1_offset_ -= 0.08;
             }
         } else {
-            set_arm_mode(rmcs_msgs::ArmMode::None, false);
         }
     }
     void arm_control() {
-        if (get_arm_mode() != last_arm_mode_
-            && requested_generation_.load(std::memory_order_acquire) != 0)
-            cancel_execution();
+        const auto mode = get_arm_mode();
+        if (mode != last_arm_mode_) {
+            if (requested_generation_.load(std::memory_order_acquire) != 0)
+                cancel_execution();
+            apply_image_pitch_offset(mode);
+            if (mode != rmcs_msgs::ArmMode::Auto_Mining && mtc_recipes_.contains(mode))
+                request_trigger_++;
+        }
         if (get_arm_mode() == rmcs_msgs::ArmMode::Auto_Mining)
             visual_mining_control() == true ? request_trigger_ = last_processed_trigger_ + 1
                                             : request_trigger_ = last_processed_trigger_;
@@ -966,19 +854,15 @@ private:
         *gripper_target_theta = NAN;
         *image_pitch_target_theta_ = NAN;
         image_pitch_theta1_offset_ = 0.0;
-        last_switch_left_ = *switch_left_;
-        last_switch_right_ = *switch_right_;
-        last_rotary_knob_switch_ = *rotary_knob_switch;
-        last_keyboard_ = *keyboard_;
         last_mouse_ = *mouse_;
         custom_joint_filter_.reset();
-        set_arm_mode(rmcs_msgs::ArmMode::None, false);
+        last_arm_mode_ = rmcs_msgs::ArmMode::None;
+        last_arm_gripper_mode_ = rmcs_msgs::GripperMode::None;
         set_gripper_mode(rmcs_msgs::GripperMode::None);
     }
     const int64_t num_axis_;
     MTC::Dictionary mtc_dictionary_;
     MtcRecipes mtc_recipes_;
-    std::string chassis_type_;
     MTC::Machine mtc_machine_;
     obstacle::ObstacleCoordinatesMap obstacle_coordinates_map_;
     obstacle::ObstacleCourse obstacle_course_;
@@ -993,19 +877,13 @@ private:
     std::optional<ActiveRun> run_;
     bool feedback_fault_ = false;
 
-    rmcs_msgs::Switch last_switch_left_{rmcs_msgs::Switch::UNKNOWN};
-    rmcs_msgs::Switch last_switch_right_{rmcs_msgs::Switch::UNKNOWN};
-    rmcs_msgs::Switch last_rotary_knob_switch_{rmcs_msgs::Switch::UNKNOWN};
-    rmcs_msgs::Keyboard last_keyboard_{rmcs_msgs::Keyboard::zero()};
     rmcs_msgs::Mouse last_mouse_{rmcs_msgs::Mouse::zero()};
     InputInterface<Eigen::Vector2d> joystick_right_;
     InputInterface<Eigen::Vector2d> joystick_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<rmcs_msgs::Switch> switch_left_;
-    InputInterface<rmcs_msgs::Switch> rotary_knob_switch;
     InputInterface<Eigen::Vector2d> mouse_velocity_;
     InputInterface<rmcs_msgs::Mouse> mouse_;
-    InputInterface<rmcs_msgs::Keyboard> keyboard_;
 
     OutputInterface<bool> is_arm_enable;
     std::vector<InputInterface<double>> theta;
@@ -1020,11 +898,14 @@ private:
     std::vector<InputInterface<double>> joint_upper_limit_;
     std::vector<OutputInterface<double>> target_theta;
 
-    OutputInterface<rmcs_msgs::ArmMode> arm_mode_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
+    InputInterface<rmcs_msgs::ArmMode> arm_mode_;
     rmcs_msgs::ArmMode last_arm_mode_{rmcs_msgs::ArmMode::None};
     uint64_t request_trigger_{0};
     uint64_t last_processed_trigger_{0};
 
+    InputInterface<rmcs_msgs::GripperMode> arm_gripper_mode_;
+    rmcs_msgs::GripperMode last_arm_gripper_mode_{rmcs_msgs::GripperMode::None};
     rmcs_msgs::GripperMode gripper_mode_{rmcs_msgs::GripperMode::None};
     rmcs_msgs::GripperMode last_gripper_mode_{rmcs_msgs::GripperMode::None};
 

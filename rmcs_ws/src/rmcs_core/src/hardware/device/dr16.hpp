@@ -43,6 +43,11 @@ public:
     }
 
     void update_status() {
+        if (!valid()) {
+            reset_remote_control_state();
+            return;
+        }
+
         const auto raw_part1 = data_part1_.load(std::memory_order::relaxed);
         const auto part1 = std::bit_cast<Dr16DataPart1>(raw_part1);
 
@@ -149,6 +154,19 @@ private:
         if (-660 <= value && value <= 660)
             return value / 660.0;
         return 0.0;
+    }
+
+    void reset_remote_control_state() {
+        joystick_right_ = Eigen::Vector2d::Zero();
+        joystick_left_ = Eigen::Vector2d::Zero();
+        switch_right_ = rmcs_msgs::Switch::UNKNOWN;
+        switch_left_ = rmcs_msgs::Switch::UNKNOWN;
+        mouse_velocity_ = Eigen::Vector2d::Zero();
+        mouse_wheel_ = 0.0;
+        mouse_ = rmcs_msgs::Mouse::zero();
+        keyboard_ = rmcs_msgs::Keyboard::zero();
+        rotary_knob_ = 0.0;
+        rotary_knob_switch_ = rmcs_msgs::Switch::UNKNOWN;
     }
 
     void update_rotary_knob_switch() {

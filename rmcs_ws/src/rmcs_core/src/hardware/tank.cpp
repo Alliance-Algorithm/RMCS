@@ -247,8 +247,7 @@ private:
                 [](double x, double y, double z) { return std::make_tuple(+y, -x, +z); });
 
             board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter,
-                make_usb_event_thread_options(get_logger(), "usb_chassis"));
+                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_chassis"));
         }
         ~ChassisBoard() final {
             if (!board_)
@@ -736,7 +735,7 @@ private:
                   {tank, tank_command, "/shooting/friction_motor/upper"},
                   {tank, tank_command, "/shooting/friction_motor/left"},
                   {tank, tank_command, "/shooting/friction_motor/right"})
-            , gripper_(tank, tank_command, "/shooting/gripper_motor")
+            , gripper_(tank, tank_command, "/shooting/gripper")
             , bullet_feeder_(tank, tank_command, "/gimbal/bullet_feeder")
             , pitch_(tank, tank_command, "/gimbal/pitch") {
 
@@ -756,7 +755,7 @@ private:
                 DjiMotorConfig{DjiMotorType::M3508}.set_reduction_ratio(1.0).reverse());
             gripper_.configure(
                 DjiMotorConfig{DjiMotorType::M3508}.enable_multi_turn_angle().set_reduction_ratio(
-                    1.0));
+                    33.0 / 16.0));
             bullet_feeder_.configure(
                 LkMotor::Config{LkMotor::Type::kMG5010Ei10}
                     .enable_multi_turn_angle()
@@ -799,8 +798,7 @@ private:
             tank.register_output("/referee/serial", referee_serial_, std::move(referee_serial));
 
             board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter,
-                make_usb_event_thread_options(get_logger(), "usb_shooting"));
+                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_shooting"));
             // 临时屏蔽以排查射击板下行满问题（当前 use_hardware_sync: false）
             // auto tx = board_->start_transmit();
             // tx.uart_config(Spec::kUarts.kUart0, {.baudrate = 115200});

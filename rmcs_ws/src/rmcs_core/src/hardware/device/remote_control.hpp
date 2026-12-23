@@ -145,8 +145,13 @@ private:
             *keyboard_output_ = vt13_.keyboard();
         }
 
-        *rotary_knob_output_ = dr16_.rotary_knob();
-        *rotary_knob_switch_output_ = dr16_.rotary_knob_switch();
+        if (dr16_.valid()) {
+            *rotary_knob_output_ = dr16_.rotary_knob();
+            *rotary_knob_switch_output_ = dr16_.rotary_knob_switch();
+        } else {
+            *rotary_knob_output_ = 0.0;
+            *rotary_knob_switch_output_ = rmcs_msgs::Switch::UNKNOWN;
+        }
     }
 
     static double channel_to_double(int32_t value) {
