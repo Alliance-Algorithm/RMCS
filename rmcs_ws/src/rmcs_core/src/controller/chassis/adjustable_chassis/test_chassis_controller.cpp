@@ -31,25 +31,21 @@ public:
 
         // 升降电机的接口
         const std::array<std::string, 4> lift_prefixes{
-            "/chassis/lift/master_left_front",
-            "/chassis/lift/master_left_back",
-            "/chassis/lift/master_right_back",
-            "/chassis/lift/master_right_front",
+            "/chassis/lift/left_front",
+            "/chassis/lift/left_back",
+            "/chassis/lift/right_back",
+            "/chassis/lift/right_front",
         };
 
         for (std::size_t i = 0; i < lifts_.size(); ++i) {
             const auto& prefix = lift_prefixes[i];
             auto& lift = lifts_[i];
 
-            register_input(prefix + "/zero_applied", lift.zero_applied);
-
             register_input(prefix + "/angle", lift.angle);
             register_input(prefix + "/velocity", lift.velocity);
             register_input(prefix + "/torque", lift.torque);
-            register_input(prefix + "/feedback_valid", lift.feedback_valid);
 
             register_output(prefix + "/target_angle", lift.target_angle, NAN);
-            register_output(prefix + "/zero_request", lift.zero_request, false);
         }
 
         
@@ -134,14 +130,11 @@ private:
             input.angle[i] = *lift.angle;
             input.velocity[i] = *lift.velocity;
             input.torque[i] = *lift.torque;
-            input.feedback_valid[i] = *lift.feedback_valid;
-            input.zero_applied[i] = *lift.zero_applied;
         }
 
         const auto output = climber_.update(input);
         for (std::size_t i = 0; i < lifts_.size(); ++i) {
             *lifts_[i].target_angle = output.target_angle[i];
-            *lifts_[i].zero_request = output.zero_request[i];
         }
     }
 
@@ -223,7 +216,6 @@ private:
 
         for (auto& lift : lifts_) {
             *lift.target_angle = NAN;
-            *lift.zero_request = false;
         }
     }
 
@@ -240,11 +232,8 @@ private:
         InputInterface<double> angle;
         InputInterface<double> velocity;
         InputInterface<double> torque;
-        InputInterface<bool> feedback_valid;
-        InputInterface<bool> zero_applied;
 
         OutputInterface<double> target_angle;
-        OutputInterface<bool> zero_request;
     };
     std::array<LiftMotor, 4> lifts_;
 
