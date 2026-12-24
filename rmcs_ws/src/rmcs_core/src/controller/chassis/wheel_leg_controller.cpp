@@ -2,6 +2,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <rmcs_msgs/wheel_leg_rl_state.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
+#include "wheel_leg/auto_step_jump.hpp"
 #include "wheel_leg/joint_control.hpp"
 #include "wheel_leg/jump.hpp"
 #include "wheel_leg/recovery.hpp"
@@ -40,29 +42,46 @@ public:
               get_parameter("jump_apex").as_double(),
               node::param_or("jump_request_duration", wheel_leg::jump_policy::kRequestDuration),
               node::param_or("jump_min_apex", wheel_leg::jump_policy::kMinimumApex),
-              node::param_or("jump_max_apex", wheel_leg::jump_policy::kMaximumApex))
-        , step_up_(wheel_leg::StepUpController::Config{
-              .enabled = node::param_or("step_up_enabled", false),
-              .step_h_m = node::param_or("step_up_height_m", 0.20),
-              .gas_ff_gain = node::param_or("step_up_gas_ff_gain", 0.95),
-              .min_trigger_speed = node::param_or("step_up_min_trigger_speed", 0.65),
-              .impact_pitch_deg = node::param_or("step_up_impact_pitch_deg", 11.0),
-              .impact_wheel_lag_m = node::param_or("step_up_impact_wheel_lag_m", 0.075),
-              .impact_wheel_lag_pitch_deg =
-                  node::param_or("step_up_impact_wheel_lag_pitch_deg", 6.0),
-              .impact_stall_vx = node::param_or("step_up_impact_stall_vx", 0.40),
-              .push_torque_cap = node::param_or("step_up_push_torque_cap", 1.2),
-              .push_duration_s = node::param_or("step_up_push_duration_s", 0.14),
-              .l_up_timeout_s = node::param_or("step_up_l_up_timeout_s", 0.32),
-              .l_across_timeout_s = node::param_or("step_up_l_across_timeout_s", 0.85),
-              .settle_timeout_s = node::param_or("step_up_settle_timeout_s", 0.90),
-              .settle_yaw_kp = node::param_or("step_up_settle_yaw_kp", 12.0),
-              .leg_kp = node::param_or("step_up_leg_kp", 120.0),
-              .leg_kd = node::param_or("step_up_leg_kd", 2.5),
-              .leg_torque_limit = node::param_or("step_up_leg_torque_limit", 30.0),
-              .max_delta_rad = node::param_or("step_up_max_delta_rad", 1.32),
-              .fold_rate_rad_s = node::param_or("step_up_fold_rate_rad_s", 4.0),
-              .swing_rate_rad_s = node::param_or("step_up_swing_rate_rad_s", 3.0)})
+              node::param_or("jump_max_apex", wheel_leg::jump_policy::kMaximumApex),
+              node::param_or(
+                  "jump_crouch_extra_seconds_per_m",
+                  wheel_leg::jump_policy::default_crouch_extra_seconds_per_m()))
+        , auto_step_jump_(
+              wheel_leg::AutoStepJump::Config{
+                  .enabled = node::param_or("auto_jump_enabled", false),
+                  .window_s = node::param_or("auto_jump_window_s", 3.0),
+                  .delay_s = node::param_or("auto_jump_delay_s", 0.435),
+                  .distance_margin_m = node::param_or("auto_jump_distance_m", 0.165),
+                  .min_vx = node::param_or("auto_jump_min_vx", 1.15)})
+        , step_up_(
+              wheel_leg::StepUpController::Config{
+                  .enabled = node::param_or("step_up_enabled", false),
+                  .step_h_m = node::param_or("step_up_height_m", 0.20),
+                  .gas_ff_gain = node::param_or("step_up_gas_ff_gain", 0.95),
+                  .min_trigger_speed = node::param_or("step_up_min_trigger_speed", 0.65),
+                  .impact_pitch_deg = node::param_or("step_up_impact_pitch_deg", 11.0),
+                  .impact_wheel_lag_m = node::param_or("step_up_impact_wheel_lag_m", 0.075),
+                  .impact_wheel_lag_pitch_deg =
+                      node::param_or("step_up_impact_wheel_lag_pitch_deg", 6.0),
+                  .impact_stall_vx = node::param_or("step_up_impact_stall_vx", 0.40),
+                  .push_torque_cap = node::param_or("step_up_push_torque_cap", 1.2),
+                  .push_duration_s = node::param_or("step_up_push_duration_s", 0.16),
+                  .lift_clearance_m = node::param_or("step_up_lift_clearance_m", 0.065),
+                  .lift_min_clearance_m = node::param_or("step_up_lift_min_clearance_m", 0.045),
+                  .lift_max_delta_rad = node::param_or("step_up_lift_max_delta_rad", 1.15),
+                  .lift_timeout_s = node::param_or("step_up_lift_timeout_s", 0.55),
+                  .retract_duration_s = node::param_or("step_up_retract_duration_s", 0.45),
+                  .retract_timeout_s = node::param_or("step_up_retract_timeout_s", 0.75),
+                  .retract_wheel_tau_cap = node::param_or("step_up_retract_wheel_tau_cap", 2.2),
+                  .com_target_x_b = node::param_or("step_up_com_target_x_b", -0.020),
+                  .com_target_z_b = node::param_or("step_up_com_target_z_b", -0.172),
+                  .settle_yaw_kp = node::param_or("step_up_settle_yaw_kp", 6.0),
+                  .leg_kp = node::param_or("step_up_leg_kp", 120.0),
+                  .leg_kd = node::param_or("step_up_leg_kd", 2.5),
+                  .leg_torque_limit = node::param_or("step_up_leg_torque_limit", 30.0),
+                  .max_delta_rad = node::param_or("step_up_max_delta_rad", 1.32),
+                  .fold_rate_rad_s = node::param_or("step_up_fold_rate_rad_s", 4.0),
+                  .swing_rate_rad_s = node::param_or("step_up_swing_rate_rad_s", 4.0)})
         , recovery_config_(
               node::param_or("recovery_use_policy_leg_pd", false)
                   ? wheel_leg::make_recovery_config(leg_pd_.kp, leg_pd_.kd)
@@ -99,6 +118,11 @@ public:
         register_input("/chassis/control_mode", control_mode_);
         register_input("/chassis/reset_count", reset_count_);
         register_input("/chassis/jump/request_count", jump_request_count_);
+        register_input("/chassis/auto_jump/request_count", auto_jump_request_count_, false);
+        register_input("/chassis/jump/remote_request_count", remote_jump_request_count_, false);
+        register_input("/chassis/tof/front_distance/distance", front_tof_distance_, false);
+        register_input(
+            "/chassis/tof/front_distance/feedback_steady_ns", front_tof_steady_ns_, false);
         register_input("/predefined/update_count", update_count_);
         register_input("/predefined/update_rate", update_rate_);
         register_input("/predefined/timestamp", timestamp_);
@@ -122,6 +146,17 @@ public:
         register_output("/wheel_leg/jump/active", jump_active_, false);
         register_output("/wheel_leg/jump/apex", jump_apex_, jump_.apex());
         register_output("/wheel_leg/jump/elapsed", jump_elapsed_, 0.);
+        register_output("/wheel_leg/auto_jump/armed", auto_jump_armed_, false);
+        register_output(
+            "/wheel_leg/auto_jump/distance", auto_jump_distance_,
+            std::numeric_limits<double>::quiet_NaN());
+        register_output(
+            "/wheel_leg/auto_jump/trigger_distance", auto_jump_trigger_distance_,
+            std::numeric_limits<double>::quiet_NaN());
+        register_output("/wheel_leg/auto_jump/pred_speed", auto_jump_pred_speed_, 0.);
+        register_output("/wheel_leg/auto_jump/remaining_s", auto_jump_remaining_s_, 0.);
+        register_output(
+            "/wheel_leg/auto_jump/trigger_count", auto_jump_trigger_count_, std::size_t{0});
         register_output("/wheel_leg/rl/applied_action", applied_action_, wheel_leg::JointVector{});
         register_output("/wheel_leg/rl/action_applied", action_applied_, false);
         register_output("/wheel_leg/rl/state", state_, static_cast<int>(State::kIdle));
@@ -134,6 +169,8 @@ public:
         register_output("/wheel_leg/recovery/rotation_direction", recovery_direction_, 0.);
         register_output("/wheel_leg/step_up/active", step_up_active_, false);
         register_output("/wheel_leg/step_up/phase", step_up_phase_, 0);
+        register_output(
+            "/wheel_leg/step_up/complete_count", step_up_complete_count_, std::size_t{0});
     }
 
     void before_updating() override {
@@ -153,6 +190,15 @@ public:
         }
         const bool jump_requested = *jump_request_count_ != last_jump_request_count_;
         last_jump_request_count_ = *jump_request_count_;
+        const bool auto_jump_requested = auto_jump_request_count_.ready()
+                                      && *auto_jump_request_count_ != last_auto_jump_request_count_;
+        if (auto_jump_request_count_.ready())
+            last_auto_jump_request_count_ = *auto_jump_request_count_;
+        const bool remote_jump_requested =
+            remote_jump_request_count_.ready()
+            && *remote_jump_request_count_ != last_remote_jump_request_count_;
+        if (remote_jump_request_count_.ready())
+            last_remote_jump_request_count_ = *remote_jump_request_count_;
         if (!*control_enable_ || fault_) {
             if (*state_ != static_cast<int>(State::kIdle))
                 reset();
@@ -160,17 +206,32 @@ public:
         }
         if (!update_state())
             return;
-        update_jump(
-            jump_requests_enabled_ && jump_requested
-            && *state_ == static_cast<int>(State::kRunning));
+        const bool running_for_jump = jump_requests_enabled_
+                                   && *state_ == static_cast<int>(State::kRunning)
+                                   && !step_up_.active();
+        bool manual_jump = jump_requested;
+        bool arm_auto_jump = auto_jump_requested;
+        if (remote_jump_requested) {
+            const double wheel_vx =
+                wheel_leg::AutoStepJump::wheel_forward_speed((*velocity_)[4], (*velocity_)[5]);
+            const bool moving_forward = control_velocity_->vector.x() > kRcAutoJumpMinVxCmd
+                                     || wheel_vx > kRcAutoJumpMinWheelVx;
+            if (auto_step_jump_.enabled() && moving_forward)
+                arm_auto_jump = true;
+            else
+                manual_jump = true;
+        }
+        const bool auto_jump_triggered =
+            update_auto_jump(running_for_jump, manual_jump, arm_auto_jump);
+        update_jump(running_for_jump && (manual_jump || auto_jump_triggered));
         update_command();
         if (fault_)
             return;
         bool new_action = false;
         if (!update_action(&new_action))
             return;
-        if (*state_ == static_cast<int>(State::kRunning) && recovery_started_
-            && !step_up_.active() && -gravity_->z() < std::cos(std::numbers::pi / 4.)) {
+        if (*state_ == static_cast<int>(State::kRunning) && recovery_started_ && !step_up_.active()
+            && -gravity_->z() < std::cos(std::numbers::pi / 4.)) {
             *recovery_fault_ = 5;
             fail("self-righting lost upright after RL takeover");
             return;
@@ -221,6 +282,8 @@ private:
     static constexpr std::size_t kPdDivisor = 5;
     static constexpr std::size_t kActionTimeoutTicks = 60;
     static constexpr std::size_t kDriveLossTicks = 100;
+    static constexpr double kRcAutoJumpMinVxCmd = 0.20;
+    static constexpr double kRcAutoJumpMinWheelVx = 0.35;
 
     void reset() {
         recovery_started_ = false;
@@ -233,8 +296,8 @@ private:
         *recovery_yaw_active_ = false;
         last_yaw_warning_.reset();
         reset_jump();
+        reset_auto_jump();
         step_up_.reset();
-        step_up_height_override_active_ = false;
         *step_up_active_ = false;
         *step_up_phase_ = 0;
         jump_pd_blend_ = 0.;
@@ -251,6 +314,10 @@ private:
         accepted_target_ = pending_history_ = wheel_leg::JointVector{};
         accepted_sequence_ = *action_sequence_;
         last_jump_request_count_ = *jump_request_count_;
+        if (auto_jump_request_count_.ready())
+            last_auto_jump_request_count_ = *auto_jump_request_count_;
+        if (remote_jump_request_count_.ready())
+            last_remote_jump_request_count_ = *remote_jump_request_count_;
         ticks_since_action_ = drive_loss_ticks_ = 0;
         last_pd_tick_.reset();
         last_command_tick_.reset();
@@ -260,10 +327,25 @@ private:
         jump_.reset();
         jump_velocity_ = 0.;
         jump_airborne_seen_ = false;
+        jump_touchdown_seen_ = false;
+        jump_accel_norm_ = 9.81;
         jump_landing_settle_acc_s_ = 0.;
         last_jump_update_time_.reset();
         *jump_active_ = false;
         *jump_elapsed_ = 0.;
+    }
+
+    void reset_auto_jump() {
+        auto_step_jump_.reset();
+        publish_auto_jump_diagnostics();
+    }
+
+    void publish_auto_jump_diagnostics() {
+        *auto_jump_armed_ = auto_step_jump_.armed();
+        *auto_jump_distance_ = auto_step_jump_.predicted_distance();
+        *auto_jump_trigger_distance_ = auto_step_jump_.trigger_distance();
+        *auto_jump_pred_speed_ = auto_step_jump_.predicted_speed();
+        *auto_jump_remaining_s_ = auto_step_jump_.remaining_window_s();
     }
 
     void fail(const char* reason) {
@@ -317,6 +399,7 @@ private:
             return false;
         } else if (!*control_ready_) {
             reset_jump();
+            reset_auto_jump();
             step_up_.reset();
             *step_up_active_ = false;
             *step_up_phase_ = 0;
@@ -342,44 +425,120 @@ private:
         return std::chrono::duration<double>(timestamp_->time_since_epoch()).count();
     }
 
+    bool update_auto_jump(bool running_for_jump, bool manual_jump, bool arm_auto_jump) {
+        if (!auto_step_jump_.enabled()) {
+            publish_auto_jump_diagnostics();
+            return false;
+        }
+        const double time = now();
+        const double tof_distance = front_tof_distance_.ready()
+                                      ? *front_tof_distance_
+                                      : std::numeric_limits<double>::quiet_NaN();
+        const std::uint64_t tof_stamp =
+            front_tof_steady_ns_.ready() ? *front_tof_steady_ns_ : std::uint64_t{0};
+        const double wheel_vx =
+            wheel_leg::AutoStepJump::wheel_forward_speed((*velocity_)[4], (*velocity_)[5]);
+        const bool spinning = rmcs_msgs::is_spining(*control_mode_);
+
+        if (!running_for_jump || manual_jump) {
+            auto_step_jump_.disarm();
+        } else if (
+            arm_auto_jump && !jump_.active() && !spinning && have_target_ && *policy_valid_
+            && *healthy_) {
+            const bool was_armed = auto_step_jump_.armed();
+            auto_step_jump_.arm(time);
+            if (!was_armed) {
+                node::info(
+                    "Auto step-jump armed (vx_cmd={:.2f}, wvx={:.2f}, h={:.3f}, d_pred={:.3f})",
+                    control_velocity_->vector.x(), wheel_vx, *policy_height_,
+                    auto_step_jump_.predicted_distance());
+            }
+        }
+
+        const bool fire = auto_step_jump_.update(
+            time, tof_distance, tof_stamp, wheel_vx, control_velocity_->vector.x(),
+            control_velocity_->vector.y(), control_velocity_->vector.z(), *policy_height_,
+            gravity_->z(), gyro_->norm(), spinning, jump_.active(), step_up_.active());
+        publish_auto_jump_diagnostics();
+        if (fire && running_for_jump && have_target_ && *policy_valid_ && *healthy_) {
+            ++*auto_jump_trigger_count_;
+            node::info(
+                "Auto step-jump triggered: d_pred={:.3f}m <= d_trig={:.3f}m "
+                "(v_eff={:.2f}, wvx={:.2f}, vx_cmd={:.2f}, h={:.3f})",
+                auto_step_jump_.predicted_distance(), auto_step_jump_.trigger_distance(),
+                auto_step_jump_.predicted_speed(), wheel_vx, control_velocity_->vector.x(),
+                *policy_height_);
+            return true;
+        }
+        return false;
+    }
+
     void update_jump(bool requested) {
         const double time = now();
+        const bool was_active = jump_.active();
         jump_.update(time);
         if (jump_exit_on_landing_ && jump_.active()) {
             const double dt =
                 last_jump_update_time_ ? std::clamp(time - *last_jump_update_time_, 0., 0.05) : 0.;
             last_jump_update_time_ = time;
+            const bool acc_ok = acceleration_->allFinite();
+            if (acc_ok) {
+                // Low-pass filter specific force so landing jitter does not stall settle detection.
+                constexpr double kAccelFilterTauS = 0.04;
+                jump_accel_norm_ +=
+                    (dt / (kAccelFilterTauS + dt)) * (acceleration_->norm() - jump_accel_norm_);
+            }
             const auto phase = jump_.phase(time);
+            const bool post_crouch = phase == wheel_leg::JumpCommand::Phase::kPush
+                                  || phase == wheel_leg::JumpCommand::Phase::kFlight
+                                  || phase == wheel_leg::JumpCommand::Phase::kRecover;
+            if (acc_ok && post_crouch) {
+                if (jump_accel_norm_ < 5.5)
+                    jump_airborne_seen_ = true;
+                else if (jump_airborne_seen_ && jump_accel_norm_ > 8.0)
+                    jump_touchdown_seen_ = true;
+            }
             if (phase == wheel_leg::JumpCommand::Phase::kFlight
                 || phase == wheel_leg::JumpCommand::Phase::kRecover) {
-                const bool acc_ok = acceleration_->allFinite();
-                if (acc_ok && acceleration_->norm() < 5.0)
-                    jump_airborne_seen_ = true;
-                const bool settled =
-                    (!acc_ok || std::abs(acceleration_->norm() - 9.81) < 3.5)
-                    && -gravity_->z() > std::cos(25. * std::numbers::pi / 180.)
-                    && std::abs(gyro_->y()) < 1.8;
-                if (settled
-                    && (jump_airborne_seen_ || phase == wheel_leg::JumpCommand::Phase::kRecover))
-                    jump_landing_settle_acc_s_ += dt;
-                else
+                if (acc_ok && jump_accel_norm_ < 4.5) {
                     jump_landing_settle_acc_s_ = 0.;
+                } else {
+                    const bool settled = (!acc_ok || std::abs(jump_accel_norm_ - 9.81) < 4.5)
+                                      && -gravity_->z() > std::cos(25. * std::numbers::pi / 180.)
+                                      && std::abs(gyro_->y()) < 1.8;
+                    const bool landing_eligible = (jump_airborne_seen_ && jump_touchdown_seen_)
+                                               || phase == wheel_leg::JumpCommand::Phase::kRecover;
+                    if (settled && landing_eligible)
+                        jump_landing_settle_acc_s_ += dt;
+                    else
+                        jump_landing_settle_acc_s_ = std::max(0., jump_landing_settle_acc_s_ - dt);
+                }
                 if (jump_landing_settle_acc_s_ >= jump_landing_settle_s_)
-                    reset_jump();
+                    jump_.reset();
             } else {
                 jump_landing_settle_acc_s_ = 0.;
             }
+        }
+        if (was_active && !jump_.active()) {
+            // Sync command handoff immediately and clear stale step-up arming on jump exit.
+            reset_jump();
+            step_up_.reset();
+            last_command_tick_.reset();
         }
         if (requested && have_target_ && *policy_valid_ && *healthy_
             && std::abs(control_velocity_->vector.x()) <= moving_jump_vx_max_
             && std::abs(control_velocity_->vector.y()) < 1e-6
             && !rmcs_msgs::is_spining(*control_mode_)
             && gravity_->z() < -std::cos(std::numbers::pi / 15.) && gyro_->norm() < .8
-            && jump_.request(time)) {
+            && jump_.request(time, *policy_height_)) {
             jump_velocity_ = control_velocity_->vector.x();
             jump_airborne_seen_ = false;
+            jump_touchdown_seen_ = false;
+            jump_accel_norm_ = acceleration_->allFinite() ? acceleration_->norm() : 9.81;
             jump_landing_settle_acc_s_ = 0.;
             last_jump_update_time_ = time;
+            step_up_.reset();
+            last_command_tick_.reset();
         }
     }
 
@@ -394,9 +553,7 @@ private:
         };
         if (*state_ == static_cast<int>(State::kRecovering)) {
             policy_command_->setZero();
-            *policy_height_ = step_up_height_override_active_
-                                ? wheel_leg::jump_policy::kHeightMin
-                                : wheel_leg::jump_policy::kStandingHeight;
+            *policy_height_ = wheel_leg::jump_policy::kStandingHeight;
             publish_jump_context();
             return;
         }
@@ -426,15 +583,10 @@ private:
         *policy_command_ = Eigen::Vector3d{
             vx, 0.,
             std::clamp(control_velocity_->vector.z(), -policy_yaw_limit_, policy_yaw_limit_)};
-        if (step_up_height_override_active_
-            && std::abs(*control_height_ - step_up_last_control_height_) > 1e-4)
-            step_up_height_override_active_ = false;
-        const double requested_height =
-            step_up_height_override_active_ ? wheel_leg::jump_policy::kHeightMin : *control_height_;
         const double step = wheel_leg::jump_policy::kHeightRate / *policy_rate_;
         *policy_height_ += std::clamp(
             std::clamp(
-                requested_height, wheel_leg::jump_policy::kHeightMin,
+                *control_height_, wheel_leg::jump_policy::kHeightMin,
                 wheel_leg::jump_policy::kHeightMax)
                 - *policy_height_,
             -step, step);
@@ -557,8 +709,8 @@ private:
         }
         const auto prev_phase = step_up_.phase();
         wheel_leg::JointVector torque{};
-        const bool done = step_up_.update(
-            dt_pd, *position_, *velocity_, *gravity_, *recovery_yaw_, torque);
+        const bool done =
+            step_up_.update(dt_pd, *position_, *velocity_, *gravity_, *recovery_yaw_, torque);
         last_pd_time_ = t_now;
         last_pd_tick_ = *update_count_;
         *step_up_active_ = step_up_.active();
@@ -576,9 +728,8 @@ private:
             *recovery_direction_ = 0.;
             *recovery_yaw_active_ = false;
             policy_command_->setZero();
-            step_up_height_override_active_ = true;
-            step_up_last_control_height_ = *control_height_;
             *policy_height_ = wheel_leg::jump_policy::kHeightMin;
+            ++*step_up_complete_count_;
             *state_ = static_cast<int>(State::kRunning);
             last_command_tick_.reset();
             *action_applied_ = false;
@@ -632,7 +783,10 @@ private:
     InputInterface<rmcs_description::BaseLink::DirectionVector> control_velocity_;
     InputInterface<double> control_height_;
     InputInterface<rmcs_msgs::ChassisMode> control_mode_;
-    InputInterface<std::size_t> reset_count_, jump_request_count_, update_count_;
+    InputInterface<std::size_t> reset_count_, jump_request_count_, auto_jump_request_count_,
+        remote_jump_request_count_, update_count_;
+    InputInterface<double> front_tof_distance_;
+    InputInterface<std::uint64_t> front_tof_steady_ns_;
     InputInterface<std::chrono::steady_clock::time_point> timestamp_;
     InputInterface<bool> policy_valid_, healthy_;
     InputInterface<double> policy_rate_, update_rate_;
@@ -646,6 +800,10 @@ private:
     OutputInterface<double> policy_height_;
     OutputInterface<bool> jump_active_;
     OutputInterface<double> jump_apex_, jump_elapsed_;
+    OutputInterface<bool> auto_jump_armed_;
+    OutputInterface<double> auto_jump_distance_, auto_jump_trigger_distance_, auto_jump_pred_speed_,
+        auto_jump_remaining_s_;
+    OutputInterface<std::size_t> auto_jump_trigger_count_;
     OutputInterface<wheel_leg::JointVector> applied_action_;
     OutputInterface<int> state_;
     OutputInterface<bool> recovery_yaw_active_, recovery_capture_ready_;
@@ -654,6 +812,7 @@ private:
     OutputInterface<double> recovery_direction_;
     OutputInterface<bool> step_up_active_;
     OutputInterface<int> step_up_phase_;
+    OutputInterface<std::size_t> step_up_complete_count_;
 
     bool fault_ = false, have_target_ = false, jump_requests_enabled_ = true;
     wheel_leg::JointVector accepted_target_{}, pending_history_{};
@@ -662,18 +821,19 @@ private:
     const double jump_pd_ramp_up_s_, jump_pd_ramp_down_s_;
     double jump_pd_blend_ = 0.;
     std::optional<double> last_pd_time_;
-    std::size_t last_reset_count_ = 0, last_jump_request_count_ = 0, accepted_sequence_ = 0;
+    std::size_t last_reset_count_ = 0, last_jump_request_count_ = 0,
+                last_auto_jump_request_count_ = 0, last_remote_jump_request_count_ = 0,
+                accepted_sequence_ = 0;
     std::size_t ticks_since_action_ = 0, drive_loss_ticks_ = 0;
     std::optional<std::size_t> last_pd_tick_, last_command_tick_;
     wheel_leg::JumpCommand jump_;
+    wheel_leg::AutoStepJump auto_step_jump_;
     wheel_leg::StepUpController step_up_;
     const wheel_leg::JointReferenceRecoveryConfig recovery_config_;
     wheel_leg::JointReferenceRecoveryController recovery_{recovery_config_};
     wheel_leg::ClosedChainSupportObserver support_observer_{
         wheel_leg::recovery_leg_geometry(), .005};
     bool recovery_started_ = false;
-    bool step_up_height_override_active_ = false;
-    double step_up_last_control_height_ = 0.;
     std::optional<std::size_t> last_yaw_warning_;
     double moving_jump_vx_max_ = wheel_leg::jump_policy::kMovingVxMax;
     double policy_yaw_limit_ = wheel_leg::jump_policy::kYawLimit;
@@ -681,6 +841,8 @@ private:
     double jump_vx_rate_ = 2.;
     bool jump_exit_on_landing_ = false;
     bool jump_airborne_seen_ = false;
+    bool jump_touchdown_seen_ = false;
+    double jump_accel_norm_ = 9.81;
     double jump_landing_settle_s_ = 0.18;
     double jump_landing_settle_acc_s_ = 0.;
     std::optional<double> last_jump_update_time_;

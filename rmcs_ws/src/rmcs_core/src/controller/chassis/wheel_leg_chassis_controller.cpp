@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
@@ -47,8 +49,7 @@ public:
         following_velocity_controller_.output_max = yaw_rate_max_;
         if (!std::isfinite(vx_max_) || vx_max_ < 0.)
             throw std::invalid_argument("vx_max must be finite and non-negative");
-        if (!std::isfinite(height_min_) || !std::isfinite(height_max_)
-            || height_min_ > height_max_)
+        if (!std::isfinite(height_min_) || !std::isfinite(height_max_) || height_min_ > height_max_)
             throw std::invalid_argument(
                 "command_height_min and command_height_max must be finite with min <= max");
 
@@ -68,7 +69,14 @@ public:
         register_output("/chassis/control_enable", control_enable_, false);
         register_output("/chassis/control_mode", control_mode_, rmcs_msgs::ChassisMode::AUTO);
         register_output("/chassis/jump/request_count", jump_request_count_, std::size_t{0});
+        register_output(
+            "/chassis/auto_jump/request_count", auto_jump_request_count_, std::size_t{0});
+        register_output(
+            "/chassis/jump/remote_request_count", remote_jump_request_count_, std::size_t{0});
         register_output("/chassis/reset_count", reset_count_, std::size_t{0});
+
+        step_up_height_sync_ = create_partner_component<StepUpHeightSync>(
+            get_component_name() + "_step_up_sync", *this);
     }
 
     void update() override {
@@ -87,10 +95,10 @@ public:
             resetting_ = false;
             update_arming(left, right);
             if (armed_) {
-                update_jump_request(left, right);
                 update_mode(left, right);
                 update_velocity_command();
                 update_height_command();
+                update_jump_request(left, right);
             }
         }
         last_switch_left_ = left;
@@ -101,6 +109,29 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+
+    class StepUpHeightSync : public rmcs_executor::Component {
+    public:
+        explicit StepUpHeightSync(WheelLegChassisController& owner)
+            : owner_(owner) {
+            register_input("/wheel_leg/step_up/complete_count", complete_count_, false);
+        }
+
+        void update() override {
+            if (!complete_count_.ready())
+                return;
+            const auto count = *complete_count_;
+            if (count != last_complete_count_) {
+                last_complete_count_ = count;
+                owner_.sync_height_after_step_up();
+            }
+        }
+
+    private:
+        WheelLegChassisController& owner_;
+        InputInterface<std::size_t> complete_count_;
+        std::size_t last_complete_count_ = 0;
+    };
 
     void reset_all_controls() {
         armed_ = was_armed_ = false;
@@ -129,12 +160,18 @@ private:
     void update_jump_request(rmcs_msgs::Switch left, rmcs_msgs::Switch right) {
         using rmcs_msgs::Switch;
 
+        if (!was_armed_)
+            return;
+        if (!last_keyboard_.ctrl && keyboard_->ctrl)
+            ++*jump_request_count_;
+        if (!last_keyboard_.b && keyboard_->b)
+            ++*auto_jump_request_count_;
         const bool friction_enabled = friction_enabled_.ready() && *friction_enabled_;
         const bool remote_edge = last_switch_left_ == Switch::MIDDLE
                               && last_switch_right_ == Switch::MIDDLE && left == Switch::DOWN
                               && right == Switch::MIDDLE && !friction_enabled;
-        if (was_armed_ && ((!last_keyboard_.ctrl && keyboard_->ctrl) || remote_edge))
-            ++*jump_request_count_;
+        if (remote_edge)
+            ++*remote_jump_request_count_;
     }
 
     void update_mode(rmcs_msgs::Switch left, rmcs_msgs::Switch right) {
@@ -203,6 +240,14 @@ private:
         *control_height_ = std::clamp(height, height_min_, height_max_);
     }
 
+    // Sync operator height to the tucked post-step-up floor so dialing higher responds immediately.
+    void sync_height_after_step_up() {
+        if (!armed_)
+            return;
+        *control_height_ = height_min_;
+        height_preset_ = -1;
+    }
+
     double channel(double value) const {
         return std::abs(value) < deadzone_ ? 0. : std::clamp(value, -1., 1.);
     }
@@ -219,7 +264,8 @@ private:
     OutputInterface<double> control_height_;
     OutputInterface<bool> control_enable_;
     OutputInterface<rmcs_msgs::ChassisMode> control_mode_;
-    OutputInterface<std::size_t> jump_request_count_, reset_count_;
+    OutputInterface<std::size_t> jump_request_count_, auto_jump_request_count_,
+        remote_jump_request_count_, reset_count_;
 
     double vx_max_, spin_yaw_rate_, yaw_stick_rate_, yaw_rate_max_, deadzone_;
     double height_min_, height_max_, nominal_height_, height_rate_;
@@ -232,6 +278,7 @@ private:
     rmcs_msgs::Keyboard last_keyboard_ = rmcs_msgs::Keyboard::zero();
     std::optional<Clock::time_point> last_height_update_;
     pid::PidCalculator following_velocity_controller_;
+    std::shared_ptr<StepUpHeightSync> step_up_height_sync_;
 };
 
 } // namespace rmcs_core::controller::chassis

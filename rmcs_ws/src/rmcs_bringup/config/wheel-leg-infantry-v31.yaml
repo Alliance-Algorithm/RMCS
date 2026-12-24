@@ -98,7 +98,14 @@ rl_bridge:
 wheel_leg_controller:
   ros__parameters:
     jump_requests_enabled: true
-    # Impact-triggered 20 cm L-trajectory step-up (default false in C++).
+    # Forward-TOF automatic 20 cm step-jump (armed via B or RC forward + left mid->down).
+    auto_jump_enabled: true
+    auto_jump_window_s: 3.0
+    auto_jump_delay_s: 0.435
+    auto_jump_distance_m: 0.165
+    auto_jump_min_vx: 1.15
+    # Impact-triggered 20 cm 3-stage step-up (default false in C++):
+    # PUSH_TORSO -> LIFT_BACK_UP (above step) -> RETRACT_TO_COM (body-frame straight line) -> RL
     step_up_enabled: true
     step_up_height_m: 0.20
     step_up_gas_ff_gain: 0.95
@@ -108,17 +115,23 @@ wheel_leg_controller:
     step_up_impact_wheel_lag_pitch_deg: 6.0
     step_up_impact_stall_vx: 0.40
     step_up_push_torque_cap: 1.2
-    step_up_push_duration_s: 0.14
-    step_up_l_up_timeout_s: 0.32
-    step_up_l_across_timeout_s: 0.85
-    step_up_settle_timeout_s: 0.90
-    step_up_settle_yaw_kp: 12.0
+    step_up_push_duration_s: 0.16
+    step_up_lift_clearance_m: 0.065
+    step_up_lift_min_clearance_m: 0.045
+    step_up_lift_max_delta_rad: 1.15
+    step_up_lift_timeout_s: 0.55
+    step_up_retract_duration_s: 0.45
+    step_up_retract_timeout_s: 0.75
+    step_up_retract_wheel_tau_cap: 2.2
+    step_up_com_target_x_b: -0.020
+    step_up_com_target_z_b: -0.172
+    step_up_settle_yaw_kp: 6.0
     step_up_leg_kp: 120.0
     step_up_leg_kd: 2.5
     step_up_leg_torque_limit: 30.0
     step_up_max_delta_rad: 1.32
     step_up_fold_rate_rad_s: 4.0
-    step_up_swing_rate_rad_s: 3.0
+    step_up_swing_rate_rad_s: 4.0
     # V31 nominal RL leg PD + dual-gain jump PD schedule (65/2.2, 60/1.8).
     hip_kp: 40.0
     hip_kd: 1.8
@@ -364,7 +377,9 @@ value_broadcaster:
       - /chassis/voltage
       - /chassis/buffercap/voltage
       - /chassis/tof/chassis_height/distance
-      - /chassis/tof/front_height/distance
+      - /chassis/tof/front_distance/distance
+      - /wheel_leg/auto_jump/distance
+      - /wheel_leg/auto_jump/trigger_distance
 
 value_collector:
   ros__parameters:
@@ -434,4 +449,11 @@ value_collector:
       - /wheel_leg/right_wheel/feedback_steady_ns
       - /chassis/buffercap/voltage
       - /chassis/tof/chassis_height/distance
-      - /chassis/tof/front_height/distance
+      - /chassis/tof/front_distance/distance
+      - /chassis/tof/front_distance/feedback_steady_ns
+      - /wheel_leg/auto_jump/armed
+      - /wheel_leg/auto_jump/distance
+      - /wheel_leg/auto_jump/trigger_distance
+      - /wheel_leg/auto_jump/pred_speed
+      - /wheel_leg/auto_jump/remaining_s
+      - /wheel_leg/auto_jump/trigger_count

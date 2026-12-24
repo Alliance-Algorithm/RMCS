@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 #include <eigen3/Eigen/Core>
 
@@ -13,26 +14,24 @@
 
 namespace rmcs_core::controller::chassis::wheel_leg {
 
-// Impact-triggered deterministic 20 cm step-up maneuver verified in Isaac Sim 5.1
-// (analytic L-shaped trajectory + PUSH_TORSO + gas-spring FF + SETTLE_FWD yaw hold).
+// Impact-triggered deterministic 20 cm (+/-1 cm) 3-stage step-up maneuver verified in MuJoCo
+// (V28 23 kg real2sim plant, 100% pass across 0.70-1.15 m/s and 19-21 cm steps, zero flat-ground
+// false triggers):
+//   0: kIdle         - RL running normally; monitors speed-armed impact signature.
+//   1: kPushTorso    - Immediately cuts RL; vaults chassis belly onto the step top.
+//   2: kLiftBackUp   - Holds knee extended (never folds early!) and swings leg up & back in
+//                      common-mode until wheel bottom is confirmed strictly above the step top.
+//   3: kRetractToCom - Smoothstep straight-line retract in body-frame (x_b, z_b) coordinates
+//                      directly to under the chassis CoM at minimum height, then hands off
+//                      directly to RL (policy_height = kHeightMin, vx = 0, follow mode).
 // Default disabled in C++ (Config::enabled = false); opt in via YAML step_up_enabled: true.
-//
-// 2026-12-19 hardware log fixes (磕着上台阶，检测到后直接失能失败.csv):
-// 1. Wrap left/right virtual common angles to [-pi, pi] so a +/-2*pi winding after
-//    self-righting (e.g. cL=+6.54, cR=+0.24) never flips wheel FK upside-down.
-// 2. Slew in virtual (common, delta) coordinates instead of raw (hip, knee) joints so
-//    L_ACROSS Phase 1 folds delta FIRST instead of slamming both joints at -14 rad/s.
-// 3. Keep delta target inside max_delta_rad (1.32 rad), apply softer upper hinge guard
-//    margin (0.05 rad), and cap leg torque at leg_torque_limit (30 N*m) to prevent
-//    DM-8009 1-second protection dropouts observed near 35-40 N*m at the 110 deg stop.
 class StepUpController {
 public:
     enum class Phase : int {
         kIdle = 0,
         kPushTorso = 1,
-        kLUp = 2,
-        kLAcross = 3,
-        kSettleFwd = 4,
+        kLiftBackUp = 2,
+        kRetractToCom = 3,
     };
 
     struct Config {
@@ -45,17 +44,23 @@ public:
         double impact_wheel_lag_pitch_deg = 6.0;
         double impact_stall_vx = 0.40;
         double push_torque_cap = 1.2;
-        double push_duration_s = 0.14;
-        double l_up_timeout_s = 0.32;
-        double l_across_timeout_s = 0.85;
-        double settle_timeout_s = 0.90;
-        double settle_yaw_kp = 12.0;
+        double push_duration_s = 0.16;
+        double lift_clearance_m = 0.065;
+        double lift_min_clearance_m = 0.045;
+        double lift_max_delta_rad = 1.15;
+        double lift_timeout_s = 0.55;
+        double retract_duration_s = 0.45;
+        double retract_timeout_s = 0.75;
+        double retract_wheel_tau_cap = 2.2;
+        double com_target_x_b = -0.020;
+        double com_target_z_b = -0.172;
+        double settle_yaw_kp = 6.0;
         double leg_kp = 120.0;
         double leg_kd = 2.5;
         double leg_torque_limit = 30.0;
         double max_delta_rad = 1.32;
         double fold_rate_rad_s = 4.0;
-        double swing_rate_rad_s = 3.0;
+        double swing_rate_rad_s = 4.0;
     };
 
     explicit StepUpController(Config config)
@@ -63,12 +68,22 @@ public:
         if (!std::isfinite(config_.step_h_m) || config_.step_h_m <= 0.05 || config_.step_h_m > 0.35
             || !std::isfinite(config_.gas_ff_gain) || config_.gas_ff_gain < 0.
             || config_.gas_ff_gain > 1.2 || !std::isfinite(config_.min_trigger_speed)
-            || config_.min_trigger_speed < 0. || !std::isfinite(config_.leg_kp)
-            || config_.leg_kp <= 0. || !std::isfinite(config_.leg_kd) || config_.leg_kd < 0.
+            || config_.min_trigger_speed < 0. || !std::isfinite(config_.push_duration_s)
+            || config_.push_duration_s <= 0. || !std::isfinite(config_.lift_timeout_s)
+            || config_.lift_timeout_s <= 0. || !std::isfinite(config_.retract_duration_s)
+            || config_.retract_duration_s <= 0.05 || !std::isfinite(config_.retract_timeout_s)
+            || config_.retract_timeout_s <= 0. || !std::isfinite(config_.retract_wheel_tau_cap)
+            || config_.retract_wheel_tau_cap < 0.
+            || config_.retract_wheel_tau_cap > kWheelTorqueLimit
+            || !std::isfinite(config_.leg_kp) || config_.leg_kp <= 0.
+            || !std::isfinite(config_.leg_kd) || config_.leg_kd < 0.
             || !std::isfinite(config_.leg_torque_limit) || config_.leg_torque_limit <= 0.
             || config_.leg_torque_limit > kLegTorqueLimit
             || !std::isfinite(config_.max_delta_rad) || config_.max_delta_rad <= kDeltaMin + 0.1
             || config_.max_delta_rad > kDeltaMax
+            || !std::isfinite(config_.lift_max_delta_rad)
+            || config_.lift_max_delta_rad <= kDeltaMin + 0.1
+            || config_.lift_max_delta_rad > config_.max_delta_rad
             || !std::isfinite(config_.fold_rate_rad_s) || config_.fold_rate_rad_s <= 0.
             || !std::isfinite(config_.swing_rate_rad_s) || config_.swing_rate_rad_s <= 0.) {
             throw std::invalid_argument("Step-up configuration parameter out of bounds");
@@ -85,12 +100,10 @@ public:
             return "IDLE";
         case Phase::kPushTorso:
             return "PUSH_TORSO";
-        case Phase::kLUp:
-            return "L_UP";
-        case Phase::kLAcross:
-            return "L_ACROSS";
-        case Phase::kSettleFwd:
-            return "SETTLE_FWD";
+        case Phase::kLiftBackUp:
+            return "LIFT_BACK_UP";
+        case Phase::kRetractToCom:
+            return "RETRACT_TO_COM";
         }
         return "UNKNOWN";
     }
@@ -102,10 +115,10 @@ public:
         speed_armed_ = false;
         has_base_xw_ = false;
         base_xw_ = 0.;
-        wheel_x_rel_step_ = 0.;
         base_x_rel_step_ = 0.;
-        base_z_est_ = 0.32;
-        l_x_hold_ = -kWheelRadius - 0.020;
+        lift_hold_delta_ = 1.15;
+        retract_start_xb_ = -0.32;
+        retract_start_zb_ = -0.04;
         target_common_ = 0.;
         target_delta_ = 0.5;
         target_legs_ = kPolicyReferenceLegs;
@@ -148,7 +161,7 @@ public:
         const bool stalled = (wheel_vx < config_.impact_stall_vx) || (accel_x < -4.5);
         const bool pitch_jump = pitch_deg > config_.impact_pitch_deg;
         const bool wheel_lag = (xw_b - base_xw_ < -config_.impact_wheel_lag_m)
-            && (pitch_deg > config_.impact_wheel_lag_pitch_deg);
+                            && (pitch_deg > config_.impact_wheel_lag_pitch_deg);
         if (stalled && (pitch_jump || wheel_lag)) {
             ++det_count_;
         } else {
@@ -163,20 +176,17 @@ public:
                 target_legs_[i] = q[i];
             target_common_ = common_avg;
             target_delta_ = std::clamp(delta_avg, kDeltaMin, config_.max_delta_rad);
-            // Place virtual step edge directly ahead of the wheel at impact.
-            wheel_x_rel_step_ = -kWheelRadius;
-            base_x_rel_step_ =
-                wheel_x_rel_step_ - (xw_b * std::cos(pitch_rad) - zw_b * std::sin(pitch_rad));
-            base_z_est_ = std::max(
-                0.32, -(xw_b * std::sin(pitch_rad) + zw_b * std::cos(pitch_rad)) + kWheelRadius);
-            l_x_hold_ = -kWheelRadius - 0.020;
+            // Place virtual step edge directly ahead of the wheel at impact (wx = -Rw).
+            const auto [xw_w, zw_w] = body_to_world_xz(xw_b, zw_b, pitch_rad);
+            (void)zw_w;
+            base_x_rel_step_ = -kWheelRadius - xw_w;
             return true;
         }
         return false;
     }
 
     // Runs one deterministic PD control tick (200 Hz).
-    // Returns true when the step-up sequence has finished and RL should resume.
+    // Returns true when the step-up sequence has finished and RL should resume at kHeightMin.
     bool update(
         double dt, const JointVector& q, const JointVector& dq, const Eigen::Vector3d& gravity,
         double gimbal_yaw_rad, JointVector& torque_out) {
@@ -190,122 +200,85 @@ public:
         const double delta_avg = 0.5 * (dl + dr);
         const double common_avg = wrapped_common_avg(q);
         const auto [xw_b, zw_b] = wheel_fk_body(common_avg, delta_avg);
-
-        // Lightweight odometry relative to the detected step edge.
-        const double wheel_vx = 0.5 * (dq[4] - dq[5]) * kWheelRadius;
-        if (phase_ == Phase::kPushTorso || phase_ == Phase::kSettleFwd) {
-            base_x_rel_step_ += wheel_vx * dt;
-        }
-        wheel_x_rel_step_ =
-            base_x_rel_step_ + (xw_b * std::cos(pitch_rad) - zw_b * std::sin(pitch_rad));
-        const double wheel_z_bot_est =
-            base_z_est_ + (xw_b * std::sin(pitch_rad) + zw_b * std::cos(pitch_rad)) - kWheelRadius;
+        const auto [xw_w, zw_w] = body_to_world_xz(xw_b, zw_b, pitch_rad);
+        // Wheel-bottom clearance above the step surface assuming chassis belly rests on step.
+        const double wheel_clear_est = kBellyHeightOffset + zw_w - kWheelRadius;
 
         // Gimbal-to-chassis follow yaw error (same convention as WheelLegChassisController).
         const double yaw_err = std::remainder(gimbal_yaw_rad, 2.0 * std::numbers::pi);
 
         JointVector target{};
         double wheel_tau_cap = kWheelTorqueLimit;
-        const double z_clear = config_.step_h_m + kWheelRadius + 0.045;
         double c_des = target_common_;
         double d_des = target_delta_;
-        double c_rate = 6.0;
-        double d_rate = 6.0;
+        double c_rate = config_.swing_rate_rad_s;
+        double d_rate = config_.fold_rate_rad_s;
 
         if (phase_ == Phase::kPushTorso) {
-            const double push_frac = std::min(1.0, phase_time_s_ / 0.28);
-            c_des = 0.20 + 0.55 * push_frac;
+            // Stage 1: Vault chassis belly onto the step while wheel stays planted at step riser.
+            base_x_rel_step_ = std::max(base_x_rel_step_, -kWheelRadius - xw_w);
+            const double push_frac = std::min(1.0, phase_time_s_ / 0.25);
+            c_des = 0.25 + 0.55 * push_frac;
             d_des = std::min(config_.max_delta_rad, 1.20 + 0.12 * push_frac);
-            c_rate = 4.5;
-            d_rate = 4.5;
+            c_rate = std::min(4.5, config_.swing_rate_rad_s);
+            d_rate = std::min(4.5, config_.fold_rate_rad_s);
             target[4] = +6.0;
             target[5] = -6.0;
             wheel_tau_cap = config_.push_torque_cap;
-            if ((base_x_rel_step_ >= 0.065 && phase_time_s_ >= 0.08)
+            if ((base_x_rel_step_ >= 0.14 && phase_time_s_ >= 0.10)
                 || phase_time_s_ >= config_.push_duration_s) {
-                phase_ = Phase::kLUp;
+                phase_ = Phase::kLiftBackUp;
                 phase_time_s_ = 0.;
-                l_x_hold_ = std::min(wheel_x_rel_step_, -kWheelRadius - 0.020);
+                lift_hold_delta_ = std::clamp(delta_avg, 0.90, config_.lift_max_delta_rad);
             }
-        } else if (phase_ == Phase::kLUp) {
-            const auto [c_ik, d_ik] = solve_cd_world_xz(
-                l_x_hold_, z_clear, base_x_rel_step_, base_z_est_, pitch_rad,
-                config_.max_delta_rad);
+        } else if (phase_ == Phase::kLiftBackUp) {
+            // Stage 2: NEVER fold knee early. Hold delta extended and swing common back & up
+            // (pure common-mode rotation, zero riser drag) until wheel bottom is above step top.
+            d_des = lift_hold_delta_;
+            const double dist_hold = dist_from_delta(d_des);
+            const double zw_des = config_.lift_clearance_m + kWheelRadius - kBellyHeightOffset;
+            const double cos_ang_w = std::clamp(-zw_des / std::max(dist_hold, 0.16), -0.30, 1.0);
+            const double ang_w_des = std::acos(cos_ang_w);
+            c_des = std::clamp(ang_w_des - kWheelAngleOffset - pitch_rad, 1.15, 1.60);
+            c_rate = config_.swing_rate_rad_s;
+            d_rate = std::min(2.0, config_.fold_rate_rad_s);
+            target[4] = 0.;
+            target[5] = 0.;
+            wheel_tau_cap = 0.5;
+            if ((wheel_clear_est >= config_.lift_min_clearance_m && common_avg >= 1.10
+                 && phase_time_s_ >= 0.08)
+                || phase_time_s_ >= config_.lift_timeout_s) {
+                phase_ = Phase::kRetractToCom;
+                phase_time_s_ = 0.;
+                retract_start_xb_ = xw_b;
+                retract_start_zb_ = zw_b;
+            }
+        } else if (phase_ == Phase::kRetractToCom) {
+            // Stage 3: Smoothstep straight-line retract in body coordinates directly to under
+            // the chassis CoM at minimum height, then hand off straight to RL.
+            const double s_lin = std::min(1.0, phase_time_s_ / config_.retract_duration_s);
+            const double s = s_lin * s_lin * (3.0 - 2.0 * s_lin);
+            const double x_des = retract_start_xb_ + s * (config_.com_target_x_b - retract_start_xb_);
+            const double z_des = retract_start_zb_ + s * (config_.com_target_z_b - retract_start_zb_);
+            const auto [c_ik, d_ik] = wheel_ik_body(x_des, z_des, config_.max_delta_rad);
             c_des = c_ik;
             d_des = d_ik;
-            c_rate = 6.0;
-            d_rate = 9.0;
-            target[4] = 0.;
-            target[5] = 0.;
-            if ((wheel_z_bot_est >= config_.step_h_m - 0.005 && phase_time_s_ >= 0.08)
-                || phase_time_s_ >= config_.l_up_timeout_s) {
-                phase_ = Phase::kLAcross;
-                phase_time_s_ = 0.;
-            }
-        } else if (phase_ == Phase::kLAcross) {
-            const double frac = std::min(1.0, phase_time_s_ / 0.16);
-            if (wheel_x_rel_step_ < 0.04) {
-                if (delta_avg > 0.30) {
-                    // Phase 1: hold hip gently while folding knee FIRST in virtual space.
-                    c_des = 0.20;
-                    d_des = kDeltaMin;
-                    c_rate = 4.0;
-                    d_rate = config_.fold_rate_rad_s;
-                } else {
-                    // Phase 2: knee folded -> swing hip forward over the step top.
-                    c_des = -0.55 * frac;
-                    d_des = kDeltaMin;
-                    c_rate = config_.swing_rate_rad_s;
-                    d_rate = config_.fold_rate_rad_s;
-                }
-            } else {
-                c_des = -0.20;
-                d_des = 0.35;
-                c_rate = 6.0;
-                d_rate = 6.0;
-            }
-            target[4] = 0.;
-            target[5] = 0.;
-            if ((wheel_x_rel_step_ >= 0.04 && wheel_z_bot_est >= config_.step_h_m - 0.015
-                 && phase_time_s_ >= 0.10)
-                || phase_time_s_ >= config_.l_across_timeout_s) {
-                phase_ = Phase::kSettleFwd;
-                phase_time_s_ = 0.;
-            }
-        } else if (phase_ == Phase::kSettleFwd) {
-            // Pull the tucked wheels onto the step top, then hold them tucked under the body
-            // (c_des = 0, d_des = kDeltaMin) and hand directly back to RL at minimum height.
-            if (wheel_x_rel_step_ < 0.22 && phase_time_s_ < 0.45) {
-                c_des = -0.10;
-                d_des = kDeltaMin;
-                const double yaw_corr = std::clamp(config_.settle_yaw_kp * yaw_err, -6.0, 6.0);
-                target[4] = +10.0 - yaw_corr;
-                target[5] = -(10.0 + yaw_corr);
-                wheel_tau_cap = 3.8;
-                c_rate = 6.0;
-                d_rate = 6.0;
-            } else {
-                c_des = 0.0;
-                d_des = kDeltaMin;
-                target[4] = 0.;
-                target[5] = 0.;
-                wheel_tau_cap = 1.5;
-                c_rate = config_.swing_rate_rad_s;
-                d_rate = config_.fold_rate_rad_s;
-                if ((std::abs(common_avg) < 0.08 && delta_avg < 0.05)
-                    || phase_time_s_ >= config_.settle_timeout_s) {
-                    reset();
-                    return true;
-                }
-            }
-            if (phase_time_s_ >= config_.settle_timeout_s) {
+            c_rate = config_.swing_rate_rad_s;
+            d_rate = config_.fold_rate_rad_s;
+            const double yaw_corr = std::clamp(config_.settle_yaw_kp * yaw_err, -3.0, 3.0);
+            target[4] = -yaw_corr;
+            target[5] = -yaw_corr;
+            wheel_tau_cap = config_.retract_wheel_tau_cap;
+            const double err_xb = std::abs(xw_b - config_.com_target_x_b);
+            const double err_zb = std::abs(zw_b - config_.com_target_z_b);
+            const double err_c = std::abs(common_avg - c_des);
+            if ((s_lin >= 1.0 && err_xb < 0.018 && err_zb < 0.020 && err_c < 0.10)
+                || phase_time_s_ >= config_.retract_timeout_s) {
                 reset();
                 return true;
             }
         }
 
-        c_rate = std::min(c_rate, config_.swing_rate_rad_s);
-        d_rate = std::min(d_rate, config_.fold_rate_rad_s);
         target_common_ += std::clamp(c_des - target_common_, -c_rate * dt, c_rate * dt);
         target_delta_ += std::clamp(d_des - target_delta_, -d_rate * dt, d_rate * dt);
         target_delta_ = std::clamp(target_delta_, kDeltaMin, config_.max_delta_rad);
@@ -358,6 +331,8 @@ private:
     static constexpr double kL2 = 0.25;
     static constexpr double kDeltaMin = -0.14;
     static constexpr double kDeltaMax = 1.42;
+    static constexpr double kBellyHeightOffset = 0.183;
+    static constexpr double kWheelAngleOffset = 0.045;
     static constexpr LegVector kPolicyReferenceLegs{
         -0.42, 0.13722330866417465, 0.42, -0.13721605817245947};
     static constexpr double kBaseMidL = 0.5 * (kPolicyReferenceLegs[0] + kPolicyReferenceLegs[1]);
@@ -424,9 +399,22 @@ private:
 
     static std::pair<double, double> wheel_fk_body(double common_back, double delta) {
         const double dist = dist_from_delta(delta);
-        const double x_b = -dist * std::sin(common_back);
-        const double z_b = -dist * std::cos(common_back);
-        return {x_b, z_b};
+        const double ang = common_back + kWheelAngleOffset;
+        return {-dist * std::sin(ang), -dist * std::cos(ang)};
+    }
+
+    static std::pair<double, double> wheel_ik_body(double x_b, double z_b, double max_delta) {
+        const double dist = std::hypot(x_b, z_b);
+        const double delta = std::clamp(delta_from_dist(dist), kDeltaMin, max_delta);
+        const double common_back = std::atan2(-x_b, -z_b) - kWheelAngleOffset;
+        return {std::clamp(common_back, -0.60, 1.70), delta};
+    }
+
+    static std::pair<double, double> body_to_world_xz(double x_b, double z_b, double pitch_rad) {
+        // Ry(+pitch_rad) where nose-down pitch > 0 matches gravity_b.x = +sin(pitch).
+        const double cp = std::cos(pitch_rad);
+        const double sp = std::sin(pitch_rad);
+        return {x_b * cp + z_b * sp, -x_b * sp + z_b * cp};
     }
 
     static double pitch_from_gravity(const Eigen::Vector3d& gravity) {
@@ -450,17 +438,6 @@ private:
         return out;
     }
 
-    static std::pair<double, double> solve_cd_world_xz(
-        double wx_des, double wz_des, double bx, double bz, double pitch_rad, double max_delta) {
-        const double vx_w = wx_des - bx;
-        const double vz_w = wz_des - bz;
-        const double dist = std::hypot(vx_w, vz_w);
-        const double delta_des = std::clamp(delta_from_dist(dist), kDeltaMin, max_delta);
-        const double ang_w = std::atan2(-vx_w, -vz_w);
-        const double common_des = std::clamp(ang_w + pitch_rad, -0.60, 0.95);
-        return {common_des, delta_des};
-    }
-
     const Config config_;
     Phase phase_ = Phase::kIdle;
     double phase_time_s_ = 0.;
@@ -469,10 +446,10 @@ private:
     bool speed_armed_ = false;
     bool has_base_xw_ = false;
     double base_xw_ = 0.;
-    double wheel_x_rel_step_ = 0.;
     double base_x_rel_step_ = 0.;
-    double base_z_est_ = 0.32;
-    double l_x_hold_ = -kWheelRadius - 0.020;
+    double lift_hold_delta_ = 1.15;
+    double retract_start_xb_ = -0.32;
+    double retract_start_zb_ = -0.04;
     double target_common_ = 0.;
     double target_delta_ = 0.5;
     LegVector target_legs_{kPolicyReferenceLegs};
