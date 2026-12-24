@@ -116,10 +116,32 @@ rclcpp::Parameter make_ros_parameter(const std::string& name, detail::FieldKind 
     throw std::runtime_error("Unsupported field kind: " + name);
 }
 
+bool ambiguous_yaml_string(const std::string& text) {
+    if (text.empty() || text == "true" || text == "false" || text == "null"
+        || text == "Null" || text == "NULL" || text == "~")
+        return true;
+    try {
+        std::size_t consumed = 0;
+        (void)std::stoll(text, &consumed);
+        if (consumed == text.size())
+            return true;
+    } catch (const std::exception&) {
+    }
+    try {
+        std::size_t consumed = 0;
+        (void)std::stod(text, &consumed);
+        if (consumed == text.size())
+            return true;
+    } catch (const std::exception&) {
+    }
+    return false;
+}
+
 detail::Value yaml_to_value(const YAML::Node& node) {
     if (node.IsScalar()) {
         const std::string text = node.Scalar();
-        if (node.Tag() != "!") {
+        const std::string tag  = node.Tag();
+        if (tag != "!" && tag != "!!str" && tag != "tag:yaml.org,2002:str") {
             if (text == "true")
                 return detail::Value{true};
             if (text == "false")
@@ -254,8 +276,13 @@ YAML::Node value_to_yaml(const detail::Value& value) {
         return YAML::Node(*scalar);
     if (const auto* scalar = std::get_if<double>(&value.data))
         return YAML::Node(*scalar);
-    if (const auto* scalar = std::get_if<std::string>(&value.data))
-        return YAML::Node(*scalar);
+    if (const auto* scalar = std::get_if<std::string>(&value.data)) {
+        YAML::Node node(YAML::NodeType::Scalar);
+        node = *scalar;
+        if (ambiguous_yaml_string(*scalar))
+            node.SetTag("tag:yaml.org,2002:str");
+        return node;
+    }
     if (const auto* items = std::get_if<detail::ValueArray>(&value.data)) {
         YAML::Node sequence(YAML::NodeType::Sequence);
         for (const auto& item : *items)
@@ -269,6 +296,17 @@ YAML::Node value_to_yaml(const detail::Value& value) {
         return mapping;
     }
     return YAML::Node{};
+}
+
+bool declaration_fields_equal(
+    ConfigDeclaration* declaration, const std::any& lhs, const std::any& rhs) {
+    for (const auto& field : declaration->fields) {
+        const auto left  = declaration->get_field(lhs, field.name);
+        const auto right = declaration->get_field(rhs, field.name);
+        if (!left || !right || !(*left == *right))
+            return false;
+    }
+    return true;
 }
 
 void set_yaml_path(YAML::Node root, std::string_view path, const YAML::Node& value) {
@@ -811,11 +849,11 @@ void ParametersHub::commit_pending() {
 
     if (apply_failed) {
         bool rollback_failed = false;
-        auto rollback        = [&](ConfigDeclaration* declaration) {
+        std::map<ConfigDeclaration*, std::any> rollback_sync = old_configs;
+        auto rollback = [&](ConfigDeclaration* declaration, const std::any& current_snapshot) {
             auto result = ValidationResult::failure("rollback did not return a result");
             try {
-                result = declaration->apply(staged->configs.at(declaration),
-                                            old_configs.at(declaration));
+                result = declaration->apply(current_snapshot, old_configs.at(declaration));
             } catch (const std::exception& error) {
                 result = ValidationResult::failure(error.what());
             } catch (...) {
@@ -825,13 +863,65 @@ void ParametersHub::commit_pending() {
                 rollback_failed = true;
                 RCLCPP_FATAL(get_logger(), "Rollback apply failed for %s: %s",
                              declaration->component.c_str(), result.error.c_str());
+                try {
+                    rollback_sync[declaration] = declaration->snapshot();
+                } catch (const std::exception&) {
+                } catch (...) {
+                }
+                return;
+            }
+            try {
+                const auto restored = declaration->snapshot();
+                if (!declaration_fields_equal(declaration, restored, old_configs.at(declaration))) {
+                    rollback_failed = true;
+                    rollback_sync[declaration] = restored;
+                    RCLCPP_FATAL(
+                        get_logger(),
+                        "Rollback verification failed for %s: component config does not match "
+                        "the previous config",
+                        declaration->component.c_str());
+                }
+            } catch (const std::exception& error) {
+                rollback_failed = true;
+                RCLCPP_FATAL(
+                    get_logger(), "Rollback snapshot failed for %s: %s",
+                    declaration->component.c_str(), error.what());
+            } catch (...) {
+                rollback_failed = true;
+                RCLCPP_FATAL(
+                    get_logger(), "Rollback snapshot failed for %s",
+                    declaration->component.c_str());
             }
         };
-        if (failed_declaration)
-            rollback(failed_declaration);
-        for (auto it = applied.rbegin(); it != applied.rend(); ++it)
-            rollback(*it);
-        sync_ros_parameters(old_configs);
+        if (failed_declaration) {
+            try {
+                const auto failed_snapshot = failed_declaration->snapshot();
+                rollback(failed_declaration, failed_snapshot);
+            } catch (const std::exception& error) {
+                rollback_failed = true;
+                RCLCPP_FATAL(
+                    get_logger(), "Failed declaration snapshot failed for %s: %s",
+                    failed_declaration->component.c_str(), error.what());
+            } catch (...) {
+                rollback_failed = true;
+                RCLCPP_FATAL(
+                    get_logger(), "Failed declaration snapshot failed for %s",
+                    failed_declaration->component.c_str());
+            }
+        }
+        for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
+            auto* declaration = *it;
+            const auto snapshot_it = committed_configs.find(declaration);
+            if (snapshot_it == committed_configs.end()) {
+                rollback_failed = true;
+                RCLCPP_FATAL(
+                    get_logger(), "Rollback snapshot missing for %s",
+                    declaration->component.c_str());
+                continue;
+            }
+            rollback(declaration, snapshot_it->second);
+        }
+        sync_ros_parameters(rollback_sync);
         {
             std::lock_guard<std::mutex> lock{mutex_};
             committing_version_.reset();
@@ -928,7 +1018,8 @@ ParametersHub::SaveResult ParametersHub::save() {
             if (active_it == active_snapshot.end() || base_it == base_snapshot.end())
                 continue;
 
-            YAML::Node parameters(YAML::NodeType::Map);
+            YAML::Node component;
+            YAML::Node parameters;
             std::size_t component_fields = 0;
             for (const auto& field : declaration->fields) {
                 const auto current = declaration->get_field(active_it->second, field.name);
@@ -937,14 +1028,27 @@ ParametersHub::SaveResult ParametersHub::save() {
                 const auto baseline = declaration->get_field(base_it->second, field.name);
                 if (baseline && *baseline == *current)
                     continue;
+                if (!component.IsMap()) {
+                    YAML::Node existing_component = root[declaration->component];
+                    if (existing_component.IsMap()) {
+                        component = existing_component;
+                    } else {
+                        component = YAML::Node(YAML::NodeType::Map);
+                        root[declaration->component] = component;
+                    }
+                    YAML::Node existing_parameters = component["ros__parameters"];
+                    if (existing_parameters.IsMap()) {
+                        parameters = existing_parameters;
+                    } else {
+                        parameters = YAML::Node(YAML::NodeType::Map);
+                        component["ros__parameters"] = parameters;
+                    }
+                }
                 set_yaml_path(parameters, field.name, value_to_yaml(*current));
                 ++component_fields;
             }
             if (component_fields == 0)
                 continue;
-            YAML::Node component(YAML::NodeType::Map);
-            component["ros__parameters"] = parameters;
-            root[declaration->component] = component;
             field_count += component_fields;
         }
 

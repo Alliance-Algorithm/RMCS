@@ -279,6 +279,66 @@ rmcs_executor::ConfigDeclaration make_direct_declaration(
     return declaration;
 }
 
+template <typename Config>
+rmcs_executor::ConfigDeclaration make_declaration(
+    const std::string& component, ConfigInterface<Config>& interface,
+    rmcs_executor::ConfigOptions<Config> options = {}) {
+    using rmcs_executor::ConfigDeclaration;
+    using rmcs_executor::FieldMeta;
+    Config default_config{};
+    std::vector<FieldMeta> fields;
+    rmcs_executor::detail::for_each_leaf_field(
+        default_config, [&](std::string_view path, const auto& value) {
+            using FieldT = std::remove_cvref_t<decltype(value)>;
+            fields.push_back(FieldMeta{
+                std::string{path}, rmcs_executor::detail::field_kind_of<FieldT>()});
+        });
+    ConfigDeclaration declaration;
+    declaration.component = component;
+    declaration.type      = &typeid(Config);
+    declaration.fields    = std::move(fields);
+    declaration.snapshot  = [&interface] { return std::any(interface.value()); };
+    declaration.validate  = [options](const std::any& candidate) {
+        return options.validate(std::any_cast<const Config&>(candidate));
+    };
+    declaration.apply = [options, &interface](
+                            const std::any& old_config, const std::any& next_config) {
+        return options.apply(
+            interface, std::any_cast<const Config&>(old_config),
+            std::any_cast<const Config&>(next_config));
+    };
+    declaration.set_field = [](std::any& candidate, std::string_view path,
+                               const ParamValue& value) {
+        auto* config = std::any_cast<Config>(&candidate);
+        return config != nullptr
+            && rmcs_executor::detail::set_field_value(*config, path, value);
+    };
+    declaration.get_field = [](const std::any& candidate, std::string_view path) {
+        return rmcs_executor::detail::get_field_value(
+            std::any_cast<const Config&>(candidate), path);
+    };
+    return declaration;
+}
+
+struct StringChild {
+    std::string value{"normal"};
+};
+struct StringChildrenConfig {
+    std::vector<StringChild> children{};
+};
+struct RollbackConfig {
+    double kp{1.0};
+};
+struct StuckRollbackConfig {
+    double kp{1.0};
+};
+struct MultiKpConfig {
+    double kp{1.0};
+};
+struct MultiKiConfig {
+    double ki{2.0};
+};
+
 struct FailingApplyConfig {
     double kp{1.0};
 };
@@ -439,6 +499,178 @@ TEST(ParametersHub, empty_aggregate_config_has_no_reflected_fields) {
     rmcs_executor::detail::for_each_leaf_field(
         empty, [&](std::string_view, const auto&) { ++count; });
     EXPECT_EQ(count, 0u);
+}
+
+TEST(ParametersHub, object_array_string_values_round_trip_through_save_and_restart) {
+    rclcpp::init(0, nullptr);
+    ShutdownGuard shutdown_guard;
+    TempDir dir;
+    const auto overlay_path = dir.path / "parameters.tuning.yaml";
+
+    ConfigInterface<StringChildrenConfig> interface;
+    auto declaration = make_declaration("string_children", interface);
+    rmcs_executor::ParametersHub hub("string_children_hub");
+    hub.set_overlay_file(overlay_path.string());
+    hub.bind({&declaration});
+
+    ValueArray children;
+    children.push_back(ParamValue{ValueObject{{"value", ParamValue{std::string{"123"}}}}});
+    children.push_back(ParamValue{ValueObject{{"value", ParamValue{std::string{"true"}}}}});
+    children.push_back(ParamValue{ValueObject{{"value", ParamValue{std::string{"normal"}}}}});
+    ASSERT_TRUE(hub.apply_transaction({
+        {"string_children", "children", ParamValue{std::move(children)}},
+    }).ok);
+    hub.commit_pending();
+    ASSERT_EQ(interface.value().children.size(), 3u);
+    EXPECT_EQ(interface.value().children[0].value, "123");
+    EXPECT_EQ(interface.value().children[1].value, "true");
+    EXPECT_EQ(interface.value().children[2].value, "normal");
+
+    const auto saved = hub.save();
+    ASSERT_TRUE(saved.ok) << saved.error;
+    EXPECT_EQ(saved.fields, 1u);
+    const YAML::Node overlay = YAML::LoadFile(overlay_path.string());
+    const auto first_value = overlay["string_children"]["ros__parameters"]["children"][0]["value"];
+    EXPECT_EQ(first_value.Tag(), "tag:yaml.org,2002:str");
+
+    ConfigInterface<StringChildrenConfig> restarted_interface;
+    auto restarted_declaration = make_declaration("string_children", restarted_interface);
+    rmcs_executor::ParametersHub restarted_hub("string_children_restarted_hub");
+    restarted_hub.set_overlay_file(overlay_path.string());
+    ASSERT_NO_THROW(restarted_hub.bind({&restarted_declaration}));
+    ASSERT_EQ(restarted_interface.value().children.size(), 3u);
+    EXPECT_EQ(restarted_interface.value().children[0].value, "123");
+    EXPECT_EQ(restarted_interface.value().children[1].value, "true");
+    EXPECT_EQ(restarted_interface.value().children[2].value, "normal");
+}
+
+TEST(ParametersHub, rollback_passes_actual_snapshots_as_old_config) {
+    rclcpp::init(0, nullptr);
+    ShutdownGuard shutdown_guard;
+
+    ConfigInterface<RollbackConfig> first_interface;
+    double first_rollback_old = -1.0;
+    rmcs_executor::ConfigOptions<RollbackConfig> first_options;
+    first_options.apply = [&](ConfigInterface<RollbackConfig>& interface,
+                              const RollbackConfig& old_config,
+                              const RollbackConfig& next_config) {
+        if (next_config.kp == 1.0) {
+            first_rollback_old = old_config.kp;
+            interface.set(next_config);
+            return ValidationResult::success();
+        }
+        auto normalized = next_config;
+        normalized.kp   = 1.5;
+        interface.set(normalized);
+        return ValidationResult::success();
+    };
+
+    ConfigInterface<RollbackConfig> second_interface;
+    double second_rollback_old = -1.0;
+    rmcs_executor::ConfigOptions<RollbackConfig> second_options;
+    second_options.apply = [&](ConfigInterface<RollbackConfig>& interface,
+                               const RollbackConfig& old_config,
+                               const RollbackConfig& next_config) {
+        if (next_config.kp == 1.0) {
+            second_rollback_old = old_config.kp;
+            interface.set(next_config);
+            return ValidationResult::success();
+        }
+        return ValidationResult::failure("apply failed");
+    };
+
+    auto first  = make_declaration("first_rollback", first_interface, first_options);
+    auto second = make_declaration("second_rollback", second_interface, second_options);
+    rmcs_executor::ParametersHub hub("rollback_old_config_hub");
+    hub.bind({&first, &second});
+    ASSERT_TRUE(hub.apply_transaction({
+        {"first_rollback", "kp", ParamValue{2.0}},
+        {"second_rollback", "kp", ParamValue{2.0}},
+    }).ok);
+    hub.commit_pending();
+
+    EXPECT_DOUBLE_EQ(first_rollback_old, 1.5);
+    EXPECT_DOUBLE_EQ(second_rollback_old, 1.0);
+    EXPECT_DOUBLE_EQ(first_interface.value().kp, 1.0);
+    EXPECT_DOUBLE_EQ(second_interface.value().kp, 1.0);
+    const auto status = hub.status();
+    EXPECT_FALSE(status.fatal);
+    EXPECT_EQ(status.active_version, 1u);
+    EXPECT_NE(status.last_error.find("apply failed"), std::string::npos);
+}
+
+TEST(ParametersHub, rollback_verification_failure_enters_fatal_state) {
+    rclcpp::init(0, nullptr);
+    ShutdownGuard shutdown_guard;
+
+    ConfigInterface<StuckRollbackConfig> first_interface;
+    rmcs_executor::ConfigOptions<StuckRollbackConfig> first_options;
+    first_options.apply = [&](ConfigInterface<StuckRollbackConfig>& interface,
+                              const StuckRollbackConfig&,
+                              const StuckRollbackConfig& next_config) {
+        auto applied = next_config;
+        applied.kp   = 2.0;
+        interface.set(applied);
+        return ValidationResult::success();
+    };
+
+    ConfigInterface<StuckRollbackConfig> second_interface;
+    rmcs_executor::ConfigOptions<StuckRollbackConfig> second_options;
+    second_options.apply = [&](ConfigInterface<StuckRollbackConfig>& interface,
+                               const StuckRollbackConfig& old_config,
+                               const StuckRollbackConfig& next_config) {
+        if (next_config.kp == old_config.kp) {
+            interface.set(next_config);
+            return ValidationResult::success();
+        }
+        return ValidationResult::failure("apply failed");
+    };
+
+    auto first  = make_declaration("stuck_first", first_interface, first_options);
+    auto second = make_declaration("stuck_second", second_interface, second_options);
+    rmcs_executor::ParametersHub hub("stuck_rollback_hub");
+    hub.bind({&first, &second});
+    ASSERT_TRUE(hub.apply_transaction({
+        {"stuck_first", "kp", ParamValue{3.0}},
+        {"stuck_second", "kp", ParamValue{3.0}},
+    }).ok);
+    hub.commit_pending();
+
+    const auto status = hub.status();
+    EXPECT_TRUE(status.fatal);
+    EXPECT_FALSE(status.last_accepted);
+    EXPECT_NE(status.last_error.find("rollback failed"), std::string::npos);
+    EXPECT_EQ(status.active_version, 1u);
+    EXPECT_DOUBLE_EQ(first_interface.value().kp, 2.0);
+    EXPECT_DOUBLE_EQ(second_interface.value().kp, 1.0);
+}
+
+TEST(ParametersHub, save_merges_multiple_configs_for_same_component) {
+    rclcpp::init(0, nullptr);
+    ShutdownGuard shutdown_guard;
+    TempDir dir;
+    const auto overlay_path = dir.path / "parameters.tuning.yaml";
+
+    ConfigInterface<MultiKpConfig> kp_interface;
+    ConfigInterface<MultiKiConfig> ki_interface;
+    auto kp_declaration = make_declaration("multi_config", kp_interface);
+    auto ki_declaration = make_declaration("multi_config", ki_interface);
+    rmcs_executor::ParametersHub hub("multi_config_hub");
+    hub.set_overlay_file(overlay_path.string());
+    hub.bind({&kp_declaration, &ki_declaration});
+    ASSERT_TRUE(hub.apply_transaction({
+        {"multi_config", "kp", ParamValue{1.5}},
+        {"multi_config", "ki", ParamValue{3.5}},
+    }).ok);
+    hub.commit_pending();
+
+    const auto saved = hub.save();
+    ASSERT_TRUE(saved.ok) << saved.error;
+    EXPECT_EQ(saved.fields, 2u);
+    const YAML::Node overlay  = YAML::LoadFile(overlay_path.string());
+    const YAML::Node parameters = overlay["multi_config"]["ros__parameters"];
+    EXPECT_DOUBLE_EQ(parameters["kp"].as<double>(), 1.5);
+    EXPECT_DOUBLE_EQ(parameters["ki"].as<double>(), 3.5);
 }
 
 TEST(ParametersHub, invalid_update_is_rejected_without_changing_active_config) {
