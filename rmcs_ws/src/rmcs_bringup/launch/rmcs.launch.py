@@ -33,16 +33,18 @@ class MyLaunchDescriptionEntity(LaunchDescriptionEntity):
             )
         )
 
+        config_path = os.path.join(
+            FindPackageShare("rmcs_bringup").perform(context),
+            "config",
+            robot_name + ".yaml",
+        )
         entities.append(
             Node(
                 package="rmcs_executor",
                 executable="rmcs_executor",
                 parameters=[
-                    os.path.join(
-                        FindPackageShare("rmcs_bringup").perform(context),
-                        "config",
-                        robot_name + ".yaml",
-                    ),
+                    config_path,
+                    {"parameters_hub_config": config_path},
                 ],
                 respawn=True,
                 respawn_delay=1.0,

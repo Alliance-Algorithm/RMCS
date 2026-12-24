@@ -21,9 +21,11 @@
 #include <rclcpp/logger.hpp>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
+#include <rclcpp/node_options.hpp>
 
 #include "predefined_msg_provider.hpp"
 #include "rmcs_executor/component.hpp"
+#include "rmcs_executor/parameters_hub.hpp"
 #include "rmcs_utility/tdigest.hpp"
 #include "rmcs_utility/thread_config.hpp"
 
@@ -32,14 +34,20 @@ namespace rmcs_executor {
 class Executor final : public rclcpp::Node {
 public:
     explicit Executor(
-        const std::string& node_name, rclcpp::executors::SingleThreadedExecutor& rcl_executor)
-        : Node{
-              node_name,
-              rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true)}
+        const std::string& node_name, rclcpp::executors::SingleThreadedExecutor& rcl_executor,
+        const rclcpp::NodeOptions& options =
+            rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true))
+        : Node{node_name, options}
         , rcl_executor_(rcl_executor) {
         Component::initializing_component_name = "predefined_msg_provider";
         predefined_msg_provider_ = std::make_shared<PredefinedMsgProvider>();
         add_component(predefined_msg_provider_);
+        if (!has_parameter("parameters_hub_config"))
+            declare_parameter<std::string>("parameters_hub_config", "");
+        if (!has_parameter("parameters_hub_overlay"))
+            declare_parameter<std::string>("parameters_hub_overlay", "");
+        parameters_hub_ = std::make_shared<ParametersHub>("parameters_hub");
+        rcl_executor_.add_node(parameters_hub_);
     }
     ~Executor() override {
         disable_event_outputs();
@@ -55,6 +63,8 @@ public:
         for (auto& partner_component : component->partner_component_list_)
             add_component(partner_component);
     }
+
+    ParametersHub& parameters_hub() { return *parameters_hub_; }
 
     void start() {
         init();
@@ -164,6 +174,7 @@ private:
         stats.window.executed_count++;
 
         predefined_msg_provider_->set_timestamp(scheduled_start);
+        parameters_hub_->commit_pending();
 
         for (size_t component_index = 0; component_index < updating_order_.size();
              ++component_index) {
@@ -437,6 +448,18 @@ private:
     void init() {
         updating_order_.clear();
 
+        std::string parameters_config;
+        if (get_parameter("parameters_hub_config", parameters_config))
+            parameters_hub_->set_config_file(parameters_config);
+        std::string parameters_overlay;
+        if (get_parameter("parameters_hub_overlay", parameters_overlay))
+            parameters_hub_->set_overlay_file(parameters_overlay);
+        std::vector<ConfigDeclaration*> configs;
+        for (auto& component : component_list_)
+            for (auto& config : component->configs_)
+                configs.push_back(&config);
+        parameters_hub_->bind(std::move(configs));
+
         auto output_map = std::unordered_map<InterfaceKey, OutputRecord, InterfaceKeyHash>{};
         auto output_by_name = std::unordered_map<std::string, OutputRecord>{};
         auto declaration_kind_map = std::unordered_map<std::string, NameKindRecord>{};
@@ -637,6 +660,7 @@ private:
     std::thread thread_;
 
     std::shared_ptr<PredefinedMsgProvider> predefined_msg_provider_;
+    std::shared_ptr<ParametersHub> parameters_hub_;
     std::vector<std::shared_ptr<Component>> component_list_;
 
     std::vector<Component*> updating_order_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <any>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
@@ -20,6 +21,8 @@
 
 #include <rclcpp/logging.hpp>
 #include <rmcs_utility/ring_buffer.hpp>
+
+#include "rmcs_executor/config.hpp"
 
 namespace rmcs_executor {
 
@@ -431,6 +434,46 @@ public:
             &wait_event_output_interface_idle<T>, this);
     }
 
+    template <typename Config>
+    void register_config(ConfigInterface<Config>& interface, ConfigOptions<Config> options = {}) {
+        if (interface.registered())
+            throw std::runtime_error("The config interface is already registered");
+        interface.mark_registered();
+
+        Config default_config{};
+        std::vector<FieldMeta> fields;
+        detail::for_each_leaf_field(default_config, [&](std::string_view path, const auto& value) {
+            using FieldT = std::remove_cvref_t<decltype(value)>;
+            fields.push_back(FieldMeta{std::string{path}, detail::field_kind_of<FieldT>()});
+        });
+
+        ConfigDeclaration declaration;
+        declaration.component = component_name_;
+        declaration.type      = &typeid(Config);
+        declaration.fields    = std::move(fields);
+        declaration.snapshot  = [&interface] { return std::any(interface.value()); };
+        declaration.validate  = [options](const std::any& candidate) {
+            return options.validate(std::any_cast<const Config&>(candidate));
+        };
+        // These lambdas capture &interface; the non-movable Component keeps it stable.
+        declaration.apply = [options, &interface](const std::any& old_config,
+                                                  const std::any& next_config) {
+            return options.apply(interface, std::any_cast<const Config&>(old_config),
+                                 std::any_cast<const Config&>(next_config));
+        };
+        declaration.set_field = [](std::any& candidate, std::string_view path,
+                                   const detail::ParamValue& value) {
+            auto* config = std::any_cast<Config>(&candidate);
+            if (!config)
+                return false;
+            return detail::set_field_value(*config, path, value);
+        };
+        declaration.get_field = [](const std::any& candidate, std::string_view path) {
+            return detail::get_field_value(std::any_cast<const Config&>(candidate), path);
+        };
+        configs_.push_back(std::move(declaration));
+    }
+
     template <typename T, typename... Args>
     requires std::constructible_from<T, Args...>
     std::shared_ptr<T> create_partner_component(const std::string& name, Args&&... args) {
@@ -546,6 +589,7 @@ private:
 
     std::vector<InputDeclaration> input_list_;
     std::vector<OutputDeclaration> output_list_;
+    std::vector<ConfigDeclaration> configs_;
 
     std::vector<std::shared_ptr<Component>> partner_component_list_;
 
