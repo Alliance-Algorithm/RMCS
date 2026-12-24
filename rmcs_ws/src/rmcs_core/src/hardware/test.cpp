@@ -92,18 +92,22 @@ private:
                   {0.3, 0.0, 0.0}, {0.3, 0.0, 0.0}) {
 
             test_motor_[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    27.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(27.));
             test_motor_[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    27.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
+                    .set_reduction_ratio(27.));
             test_motor_[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    27.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 3}
+                    .set_reversed()
+                    .set_reduction_ratio(27.));
             test_motor_[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    27.));
-            dm_.configure(device::DMMotorConfig{device::DMMotorType::DM8009}.reverse());
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 4}
+                    .set_reversed()
+                    .set_reduction_ratio(27.));
+            dm_.configure(device::DMMotor::Config{device::DMMotor::Type::kDM8009}.set_reversed());
             lk_.configure(device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei10}.set_reversed());
 
             tank.register_output("yaw_imu_velocity", yaw_imu_velocity, NAN);
@@ -148,7 +152,7 @@ private:
                 tx.can_transmit(
                     Spec::kCans.kCan0, {
                                            .can_id = 0x003,
-                                           .can_data = dm_.dm_enable_command().as_bytes(),
+                                           .can_data = dm_.generate_enable_command().as_bytes(),
                                        });
                 initial = !initial;
             }
@@ -192,27 +196,27 @@ private:
                 if (dr16_.switch_right() == rmcs_msgs::Switch::MIDDLE) {
                     double target = 16 * dr16_.joystick_right().y();
                     *control_torque_[0] =
-                        pid_controller_[0].update(target - test_motor_[0].get_velocity());
+                        pid_controller_[0].update(target - test_motor_[0].velocity());
                     *control_torque_[1] =
-                        pid_controller_[1].update(target - test_motor_[1].get_velocity());
+                        pid_controller_[1].update(target - test_motor_[1].velocity());
                     *control_torque_[2] =
-                        pid_controller_[2].update(target - test_motor_[2].get_velocity());
+                        pid_controller_[2].update(target - test_motor_[2].velocity());
                     *control_torque_[3] =
-                        pid_controller_[3].update(target - test_motor_[3].get_velocity());
-                    *control_torque_dm_ = pid_controller_[4].update(target - dm_.get_velocity());
+                        pid_controller_[3].update(target - test_motor_[3].velocity());
+                    *control_torque_dm_ = pid_controller_[4].update(target - dm_.velocity());
                     *control_torque_lk_ =
                         pid_controller_[4].update(20 * target - lk_.velocity());
                 } else if (dr16_.switch_right() == rmcs_msgs::Switch::UP) {
                     double target = 6.0;
                     *control_torque_[0] =
-                        pid_controller_[0].update(target - test_motor_[0].get_velocity());
+                        pid_controller_[0].update(target - test_motor_[0].velocity());
                     *control_torque_[1] =
-                        pid_controller_[1].update(target - test_motor_[1].get_velocity());
+                        pid_controller_[1].update(target - test_motor_[1].velocity());
                     *control_torque_[2] =
-                        pid_controller_[2].update(target - test_motor_[2].get_velocity());
+                        pid_controller_[2].update(target - test_motor_[2].velocity());
                     *control_torque_[3] =
-                        pid_controller_[3].update(target - test_motor_[3].get_velocity());
-                    *control_torque_dm_ = pid_controller_[4].update(target - dm_.get_velocity());
+                        pid_controller_[3].update(target - test_motor_[3].velocity());
+                    *control_torque_dm_ = pid_controller_[4].update(target - dm_.velocity());
                     *control_torque_lk_ =
                         pid_controller_[5].update(20 * target - lk_.velocity());
                 }
@@ -223,16 +227,14 @@ private:
                     this->get_logger(),
                     "motor[0]_torque:%lf\nmotor[1]_torque:%lf\nmotor[2]_torque:%lf\nmotor[3]_"
                     "torque:%lf\ndm_motor_torque:%lf\nlk_motor_torque:%lf",
-                    test_motor_[0].get_torque(), test_motor_[1].get_torque(),
-                    test_motor_[2].get_torque(), test_motor_[3].get_torque(), dm_.get_torque(),
-                    lk_.torque());
+                    test_motor_[0].torque(), test_motor_[1].torque(), test_motor_[2].torque(),
+                    test_motor_[3].torque(), dm_.torque(), lk_.torque());
                 RCLCPP_INFO(
                     this->get_logger(),
                     "motor[0]_velocity:%lf\nmotor[1]_velocity:%lf\nmotor[2]_velocity:%lf\nmotor[3]_"
                     "velocity:%lf\ndm_motor_velocity:%lf\nlk_motor_velocity:%lf",
-                    test_motor_[0].get_velocity(), test_motor_[1].get_velocity(),
-                    test_motor_[2].get_velocity(), test_motor_[3].get_velocity(),
-                    dm_.get_velocity(), lk_.velocity());
+                    test_motor_[0].velocity(), test_motor_[1].velocity(), test_motor_[2].velocity(),
+                    test_motor_[3].velocity(), dm_.velocity(), lk_.velocity());
                 motor_watchdog_.reset(1000);
             }
         }
@@ -266,8 +268,8 @@ private:
 
         void update_motor() {
             for (auto& motor : test_motor_)
-                motor.update();
-            dm_.update();
+                motor.update_status();
+            dm_.update_status();
             lk_.update_status();
         }
 

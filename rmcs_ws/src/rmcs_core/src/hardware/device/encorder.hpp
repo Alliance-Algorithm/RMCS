@@ -1,135 +1,164 @@
 #pragma once
 
-#include "hardware/device/can_packet.hpp"
-
 #include <atomic>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <numbers>
-#include <rclcpp/logger.hpp>
-#include <rmcs_executor/component.hpp>
 #include <span>
-#include <stdexcept>
+#include <string>
+#include <utility>
 
-#include <rclcpp/logging.hpp>
-#include <rclcpp/node.hpp>
+#include <rmcs_executor/component.hpp>
+
+#include "hardware/device/can_packet.hpp"
 
 namespace rmcs_core::hardware::device {
-using rmcs_executor::Component;
-enum class EncoderType : uint8_t {
-    UNKNOWN = 0,
-    Old_ = 1,
-    KTH7823 = 2,
-};
-struct EncoderConfig {
-    EncoderType encoder_type;
-    int encoder_zero_point;
-    double reversed;
-    bool multi_turn_angle_enabled;
-    int raw_angle_max_;
-    explicit EncoderConfig(EncoderType encoder_type) {
-        this->encoder_type = encoder_type;
-        this->encoder_zero_point = 0;
-        this->reversed = 1.0;
-        this->multi_turn_angle_enabled = false;
-        switch (encoder_type) {
-        case EncoderType::Old_: {
-            raw_angle_max_ = 262144;
-            break;
-        }
-        case EncoderType::KTH7823: {
-            raw_angle_max_ = 65536;
-            break;
-        }
-        default: {
-            throw std::runtime_error{"Unknown motor type"};
-            break;
-        }
-        }
-    }
-    EncoderConfig& set_encoder_zero_point(int value) { return encoder_zero_point = value, *this; }
-    EncoderConfig& reverse() { return reversed = -1.0, *this; }
-    EncoderConfig& enable_multi_turn_angle() { return multi_turn_angle_enabled = true, *this; }
-};
 
 class Encoder {
 public:
-    Encoder(Component& status_component, const std::string& name_prefix) {
-        status_component.register_output(name_prefix + "/angle", angle_, 0.0);
-        status_component.register_output(name_prefix + "/encoder", encoder_, this);
+    enum class Type : uint8_t {
+        kOld,
+        kKTH7823,
+    };
+
+    struct Config {
+        explicit Config(Type type)
+            : encoder_type(type) {}
+
+        Config& set_encoder_zero_point(int value) { return encoder_zero_point = value, *this; }
+        Config& set_gear_ratio(double value) { return gear_ratio = value, *this; }
+        Config& set_reversed() { return reversed = true, *this; }
+        Config& enable_multi_turn_angle() { return multi_turn_angle_enabled = true, *this; }
+        Config& enable_angle_zero_to_2pi() { return angle_zero_to_2pi_enabled = true, *this; }
+
+        Type encoder_type;
+        int encoder_zero_point = 0;
+        double gear_ratio = 1.0;
+        bool reversed = false;
+        bool multi_turn_angle_enabled = false;
+        bool angle_zero_to_2pi_enabled = false;
+    };
+
+    Encoder(rmcs_executor::Component& status_component, const std::string& name_prefix) {
+        status_component.register_output(name_prefix + "/angle", angle_output_, 0.0);
+        status_component.register_output(name_prefix + "/raw_angle", raw_angle_output_, 0);
+    }
+
+    Encoder(
+        rmcs_executor::Component& status_component, const std::string& name_prefix,
+        const Config& config)
+        : Encoder(status_component, name_prefix) {
+        configure(config);
     }
 
     Encoder(const Encoder&) = delete;
     Encoder& operator=(const Encoder&) = delete;
+    Encoder(Encoder&&) = delete;
+    Encoder& operator=(Encoder&&) = delete;
 
-    void configure(const EncoderConfig& config) {
-        raw_angle_max = config.raw_angle_max_;
+    void configure(const Config& config) {
+        multi_turn_encoder_count_ = 0;
+        last_raw_angle_ = 0;
         type_ = config.encoder_type;
-        encoder_zero_point_ = config.encoder_zero_point % raw_angle_max;
-        reverse = config.reversed;
-        raw_angle_to_angle_coefficient_ = (1.0 / (raw_angle_max)) * 2.0 * std::numbers::pi;
-        angle_to_raw_angle_coefficient_ = 1.0 / raw_angle_to_angle_coefficient_;
 
+        switch (config.encoder_type) {
+        case Type::kOld: raw_angle_modulus_ = 1 << 18; break;
+        case Type::kKTH7823: raw_angle_modulus_ = 1 << 16; break;
+        default: std::unreachable();
+        }
+
+        // Make sure raw_angle_modulus_ is a power of 2
+        encoder_zero_point_ = config.encoder_zero_point & (raw_angle_modulus_ - 1);
+
+        gear_ratio_ = config.gear_ratio;
         multi_turn_angle_enabled_ = config.multi_turn_angle_enabled;
-        angle_multi_turn_ = 0;
+        angle_zero_to_2pi_enabled_ = config.angle_zero_to_2pi_enabled;
+
+        const double sign = config.reversed ? -1.0 : 1.0;
+        status_angle_to_angle_coefficient_ =
+            sign / (raw_angle_modulus_ * gear_ratio_) * 2 * std::numbers::pi;
     }
 
-    void store_status(std::span<const std::byte> can_result) {
-        if (can_result.size() != sizeof(CanPacket8)) [[unlikely]]
+    void store_status(std::span<const std::byte> can_data) {
+        if (can_data.size() != sizeof(CanPacket8)) [[unlikely]]
             return;
 
-        can_data_.store(CanPacket8{can_result}, std::memory_order::relaxed);
+        can_packet_.store(CanPacket8{can_data}, std::memory_order::relaxed);
     }
 
-    void update() {
-        const auto can_result = std::bit_cast<uint64_t>(can_data_.load(std::memory_order::relaxed));
-        if (type_ == EncoderType::Old_) {
-            raw_angle = static_cast<uint32_t>(can_result & 0x3FFFF);
-        } else if (type_ == EncoderType::KTH7823) {
-            raw_angle = static_cast<uint32_t>((can_result >> 48) & 0xFFFF);
+    void update_status() {
+        const auto raw_packet =
+            std::bit_cast<uint64_t>(can_packet_.load(std::memory_order::relaxed));
+
+        int raw_angle = 0;
+        switch (type_) {
+        case Type::kOld: raw_angle = static_cast<int>(raw_packet & 0x3FFFFu); break;
+        case Type::kKTH7823: raw_angle = static_cast<int>((raw_packet >> 48) & 0xFFFFu); break;
+        default: std::unreachable();
         }
 
-        int32_t relative_angle = static_cast<int32_t>(raw_angle) - encoder_zero_point_;
-        if (relative_angle < 0) {
-            relative_angle += raw_angle_max;
-        }
+        // Angle unit: rad
+        int calibrated_raw_angle = raw_angle - encoder_zero_point_;
+        if (calibrated_raw_angle < 0)
+            calibrated_raw_angle += raw_angle_modulus_;
         if (!multi_turn_angle_enabled_) {
-            *angle_ = this->reverse
-                    * (((double)relative_angle <= (raw_angle_max) / 2.0)
-                           ? (raw_angle_to_angle_coefficient_ * relative_angle)
-                           : (-2 * std::numbers::pi)
-                                 + (raw_angle_to_angle_coefficient_ * relative_angle));
+            if (!angle_zero_to_2pi_enabled_) {
+                const double half_modulus = raw_angle_modulus_ / 2.0;
+                angle_ = status_angle_to_angle_coefficient_
+                       * (static_cast<double>(calibrated_raw_angle) <= half_modulus
+                              ? static_cast<double>(calibrated_raw_angle)
+                              : static_cast<double>(calibrated_raw_angle) - raw_angle_modulus_);
+            } else {
+                angle_ =
+                    status_angle_to_angle_coefficient_ * static_cast<double>(calibrated_raw_angle);
+            }
         } else {
-            auto diff = (relative_angle - angle_multi_turn_) % (raw_angle_max);
-            if (diff <= -(raw_angle_max) / 2)
-                diff += (raw_angle_max);
-            else if (diff > (raw_angle_max) / 2)
-                diff -= (raw_angle_max);
-            angle_multi_turn_ += diff;
-            *angle_ = this->reverse * raw_angle_to_angle_coefficient_
-                    * static_cast<double>(angle_multi_turn_);
+            auto diff =
+                (calibrated_raw_angle - multi_turn_encoder_count_) & (raw_angle_modulus_ - 1);
+            if (diff > (raw_angle_modulus_ >> 1))
+                diff -= raw_angle_modulus_;
+
+            multi_turn_encoder_count_ += diff;
+            angle_ =
+                status_angle_to_angle_coefficient_ * static_cast<double>(multi_turn_encoder_count_);
         }
         last_raw_angle_ = raw_angle;
+
+        *angle_output_ = angle();
+        *raw_angle_output_ = last_raw_angle();
     }
-    double get_angle() { return *angle_; }
-    uint32_t get_raw_angle() const { return raw_angle; }
+
+    int64_t calibrate_zero_point() {
+        multi_turn_encoder_count_ = 0;
+        encoder_zero_point_ = last_raw_angle_;
+        return encoder_zero_point_;
+    }
+
+    int64_t last_raw_angle() const { return last_raw_angle_; }
+
+    double angle() const { return angle_; }
 
 private:
-    std::atomic<CanPacket8> can_data_{CanPacket8{uint64_t{0}}};
-    EncoderType type_ = EncoderType::UNKNOWN;
-    uint32_t raw_angle = 0;
-    int64_t angle_multi_turn_;
-    Component::OutputInterface<double> angle_;
-    Component::OutputInterface<Encoder*> encoder_;
-    int raw_angle_max = 1;
-    double raw_angle_to_angle_coefficient_, angle_to_raw_angle_coefficient_;
-    int encoder_zero_point_;
-    uint32_t last_raw_angle_ = 0;
-    double reverse = 1.0;
+    Type type_ = Type::kKTH7823;
+    int raw_angle_modulus_ = 1 << 16;
+
+    double gear_ratio_ = 1.0;
     bool multi_turn_angle_enabled_ = false;
+    bool angle_zero_to_2pi_enabled_ = false;
+    int encoder_zero_point_ = 0;
+
+    double status_angle_to_angle_coefficient_ = 0.0;
+
+    std::atomic<CanPacket8> can_packet_{CanPacket8{uint64_t{0}}};
+
+    int64_t multi_turn_encoder_count_ = 0;
+    int last_raw_angle_ = 0;
+
+    double angle_ = 0.0;
+
+    rmcs_executor::Component::OutputInterface<double> angle_output_;
+    rmcs_executor::Component::OutputInterface<int64_t> raw_angle_output_;
 };
 
 } // namespace rmcs_core::hardware::device

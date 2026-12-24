@@ -63,15 +63,15 @@ private:
     void gimbal_calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             get_logger(), ".joint_1=%f,.joint_2=%f,.joint_3=%f,.joint_4=%f,.joint_5=%f,.joint_6=%f",
-            armboard_.joint[0].angle(), littleboard_.joint2_encoder_.get_angle(),
+            armboard_.joint[0].angle(), littleboard_.joint2_encoder_.angle(),
             armboard_.joint[2].angle(), armboard_.joint[3].angle(),
             armboard_.joint[4].angle(), armboard_.joint[5].angle());
 
         RCLCPP_INFO(
             get_logger(),
-            ".joint_1=%lld,.joint_2=%d,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
+            ".joint_1=%lld,.joint_2=%lld,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
             static_cast<long long>(armboard_.joint[0].last_raw_angle()),
-            littleboard_.joint2_encoder_.get_raw_angle(),
+            static_cast<long long>(littleboard_.joint2_encoder_.last_raw_angle()),
             static_cast<long long>(armboard_.joint[2].last_raw_angle()),
             static_cast<long long>(armboard_.joint[3].last_raw_angle()),
             static_cast<long long>(armboard_.joint[4].last_raw_angle()),
@@ -567,53 +567,59 @@ private:
             , joint2_encoder_(engineer, "/arm/joint_2/encoder")
             , dr16_() {
             Steering_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_lf_zero_point").as_int())));
             Steering_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 2}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_lb_zero_point").as_int())));
             Steering_motors[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 3}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_rb_zero_point").as_int())));
             Steering_motors[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 4}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_rf_zero_point").as_int())));
             Wheel_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             Wheel_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             Wheel_motors[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 3}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             Wheel_motors[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 4}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             Track_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(19.));
-            Track_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}.set_reduction_ratio(
                     19.));
+            Track_motors[1].configure(
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 4}
+                    .set_reversed()
+                    .set_reduction_ratio(19.));
             Lift_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(19.));
             Lift_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 3}
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(19.));
             big_yaw.configure(
@@ -622,7 +628,7 @@ private:
                     .set_encoder_zero_point(
                         static_cast<int>(engineer.get_parameter("big_yaw_zero_point").as_int())));
             joint2_encoder_.configure(
-                device::EncoderConfig{device::EncoderType::KTH7823}.set_encoder_zero_point(
+                device::Encoder::Config{device::Encoder::Type::kKTH7823}.set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("joint2_zero_point").as_int())));
 
             engineer_command.register_input("/arm/enable_flag", is_arm_enable);
@@ -714,19 +720,19 @@ private:
         }
         void update() {
             for (auto& motor : Steering_motors) {
-                motor.update();
+                motor.update_status();
             }
             for (auto& motor : Wheel_motors) {
-                motor.update();
+                motor.update_status();
             }
             for (auto& motor : Track_motors) {
-                motor.update();
+                motor.update_status();
             }
             for (auto& motor : Lift_motors) {
-                motor.update();
+                motor.update_status();
             }
             big_yaw.update_status();
-            joint2_encoder_.update();
+            joint2_encoder_.update_status();
             power_meter.update();
             dr16_.update_status();
         }
