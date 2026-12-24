@@ -579,10 +579,14 @@ TEST(ParametersHub, rollback_passes_actual_snapshots_as_old_config) {
         return ValidationResult::failure("apply failed");
     };
 
-    auto first  = make_declaration("first_rollback", first_interface, first_options);
-    auto second = make_declaration("second_rollback", second_interface, second_options);
+    std::vector<rmcs_executor::ConfigDeclaration> declarations;
+    declarations.reserve(2);
+    declarations.push_back(
+        make_declaration("first_rollback", first_interface, first_options));
+    declarations.push_back(
+        make_declaration("second_rollback", second_interface, second_options));
     rmcs_executor::ParametersHub hub("rollback_old_config_hub");
-    hub.bind({&first, &second});
+    hub.bind({&declarations[0], &declarations[1]});
     ASSERT_TRUE(hub.apply_transaction({
         {"first_rollback", "kp", ParamValue{2.0}},
         {"second_rollback", "kp", ParamValue{2.0}},
@@ -626,10 +630,14 @@ TEST(ParametersHub, rollback_verification_failure_enters_fatal_state) {
         return ValidationResult::failure("apply failed");
     };
 
-    auto first  = make_declaration("stuck_first", first_interface, first_options);
-    auto second = make_declaration("stuck_second", second_interface, second_options);
+    std::vector<rmcs_executor::ConfigDeclaration> declarations;
+    declarations.reserve(2);
+    declarations.push_back(
+        make_declaration("stuck_first", first_interface, first_options));
+    declarations.push_back(
+        make_declaration("stuck_second", second_interface, second_options));
     rmcs_executor::ParametersHub hub("stuck_rollback_hub");
-    hub.bind({&first, &second});
+    hub.bind({&declarations[0], &declarations[1]});
     ASSERT_TRUE(hub.apply_transaction({
         {"stuck_first", "kp", ParamValue{3.0}},
         {"stuck_second", "kp", ParamValue{3.0}},
