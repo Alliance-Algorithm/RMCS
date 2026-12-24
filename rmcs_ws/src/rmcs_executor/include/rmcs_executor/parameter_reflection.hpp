@@ -64,12 +64,17 @@ private:
 
     template <typename T, std::size_t Total>
     static constexpr std::size_t count_array() {
-        return []<std::size_t... Before>(std::index_sequence<Before...>) {
-            std::size_t count   = 0;
-            std::size_t next    = 0;
-            ((count += test_array_at<T, Total, Before>(next)), ...);
-            return count;
-        }(std::make_index_sequence<Total - 1>{});
+        if constexpr (Total == 0) {
+            return 0;
+        } else {
+            return []<std::size_t... Before>(std::index_sequence<Before...>) {
+                std::size_t count   = 0;
+                std::size_t next    = 0;
+                (void)next;
+                ((count += test_array_at<T, Total, Before>(next)), ...);
+                return count;
+            }(std::make_index_sequence<Total - 1>{});
+        }
     }
 
     template <typename T, std::size_t Total, std::size_t Pos>
@@ -138,6 +143,20 @@ struct FieldNamesImpl;
 
 template <typename T, std::size_t N>
 struct FieldTupleImpl;
+
+template <typename T>
+struct FieldNamesImpl<T, 0> {
+    template <std::size_t... Idx>
+    static constexpr std::array<std::string_view, 0> get(std::index_sequence<Idx...>) {
+        return {};
+    }
+};
+
+template <typename T>
+struct FieldTupleImpl<T, 0> {
+    static auto get(T&) { return std::tuple<>{}; }
+    static auto get(const T&) { return std::tuple<>{}; }
+};
 
 #define RMCS_REFLECT_FIELDS(N, ...)                                            \
     template <typename T>                                                     \

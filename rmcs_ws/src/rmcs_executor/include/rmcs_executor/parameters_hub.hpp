@@ -72,6 +72,7 @@ private:
 
     struct Staged {
         std::uint64_t version{0};
+        std::uint64_t request_id{0};
         std::map<ConfigDeclaration*, std::any> configs;
     };
 
@@ -82,6 +83,7 @@ private:
                                        const rclcpp::Parameter& parameter) const;
     void declare_field_parameter(const std::string& name, const Target& target,
                                  const detail::ParamValue& value);
+    void sync_ros_parameters(const std::map<ConfigDeclaration*, std::any>& configs);
 
     void apply_yaml_file(const std::string& path, bool required,
                          const std::vector<ConfigDeclaration*>& declarations,

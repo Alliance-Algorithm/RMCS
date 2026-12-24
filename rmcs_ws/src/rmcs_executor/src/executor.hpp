@@ -175,6 +175,7 @@ private:
 
         predefined_msg_provider_->set_timestamp(scheduled_start);
         parameters_hub_->commit_pending();
+        current_time = SteadyClock::now();
 
         for (size_t component_index = 0; component_index < updating_order_.size();
              ++component_index) {
@@ -447,6 +448,8 @@ private:
 
     void init() {
         updating_order_.clear();
+        for (auto& component : component_list_)
+            component->configs_sealed_ = true;
 
         std::string parameters_config;
         if (get_parameter("parameters_hub_config", parameters_config))

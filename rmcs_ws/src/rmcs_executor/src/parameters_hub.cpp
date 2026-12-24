@@ -23,6 +23,8 @@ namespace rmcs_executor {
 
 namespace {
 
+thread_local bool parameter_sync_in_progress = false;
+
 std::string full_name(const std::string& component, const std::string& field) {
     return component + "." + field;
 }
@@ -85,6 +87,33 @@ std::vector<T> array_as(const detail::Value& value, const std::string& name) {
         }
     }
     return result;
+}
+
+rclcpp::Parameter make_ros_parameter(const std::string& name, detail::FieldKind kind,
+                                     const detail::Value& value) {
+    switch (kind) {
+    case detail::FieldKind::Bool:
+        return rclcpp::Parameter{name, scalar_as<bool>(value, name)};
+    case detail::FieldKind::Int:
+        return rclcpp::Parameter{name, scalar_as<std::int64_t>(value, name)};
+    case detail::FieldKind::Double:
+        return rclcpp::Parameter{name, scalar_as<double>(value, name)};
+    case detail::FieldKind::String:
+        return rclcpp::Parameter{name, scalar_as<std::string>(value, name)};
+    case detail::FieldKind::BoolArray:
+        return rclcpp::Parameter{name, array_as<bool>(value, name)};
+    case detail::FieldKind::IntArray:
+        return rclcpp::Parameter{name, array_as<std::int64_t>(value, name)};
+    case detail::FieldKind::DoubleArray:
+        return rclcpp::Parameter{name, array_as<double>(value, name)};
+    case detail::FieldKind::StringArray:
+        return rclcpp::Parameter{name, array_as<std::string>(value, name)};
+    case detail::FieldKind::Object:
+    case detail::FieldKind::ObjectArray:
+    case detail::FieldKind::Unsupported:
+        throw std::runtime_error("Field kind cannot be synchronized as a ROS parameter: " + name);
+    }
+    throw std::runtime_error("Unsupported field kind: " + name);
 }
 
 detail::Value yaml_to_value(const YAML::Node& node) {
@@ -444,6 +473,7 @@ void ParametersHub::bind(std::vector<ConfigDeclaration*> declarations) {
     }
     apply_yaml_file(overlay_path, false, decls, candidates, changed);
 
+    std::map<ConfigDeclaration*, std::any> applied_configs;
     for (auto* declaration : decls) {
         auto& candidate = candidates.at(declaration);
         for (const auto& field : declaration->fields) {
@@ -478,9 +508,14 @@ void ParametersHub::bind(std::vector<ConfigDeclaration*> declarations) {
         if (!applied.ok)
             throw std::runtime_error("Failed to apply startup config for "
                                      + declaration->component + ": " + applied.error);
-        std::lock_guard<std::mutex> lock{mutex_};
-        active_[declaration] = std::move(candidate);
+        auto snapshot = declaration->snapshot();
+        {
+            std::lock_guard<std::mutex> lock{mutex_};
+            active_[declaration] = snapshot;
+        }
+        applied_configs.emplace(declaration, std::move(snapshot));
     }
+    sync_ros_parameters(applied_configs);
 }
 
 void ParametersHub::declare_field_parameter(const std::string& name, const Target& target,
@@ -592,6 +627,64 @@ detail::ParamValue ParametersHub::parameter_value(const Target& target,
     throw std::runtime_error("Unsupported parameter kind");
 }
 
+void ParametersHub::sync_ros_parameters(const std::map<ConfigDeclaration*, std::any>& configs) {
+    std::vector<rclcpp::Parameter> parameters;
+    try {
+        for (const auto& [declaration, snapshot] : configs) {
+            for (const auto& field : declaration->fields) {
+                if (field.kind == detail::FieldKind::Object
+                    || field.kind == detail::FieldKind::ObjectArray
+                    || field.kind == detail::FieldKind::Unsupported) {
+                    continue;
+                }
+                const std::string name = full_name(declaration->component, field.name);
+                if (!has_parameter(name))
+                    continue;
+                const auto value = declaration->get_field(snapshot, field.name);
+                if (!value) {
+                    RCLCPP_ERROR(
+                        get_logger(), "Missing config field while syncing ROS parameter %s",
+                        name.c_str());
+                    continue;
+                }
+                parameters.push_back(make_ros_parameter(name, field.kind, *value));
+            }
+        }
+    } catch (const std::exception& error) {
+        RCLCPP_ERROR(
+            get_logger(), "Failed to build ROS parameter sync values: %s", error.what());
+        return;
+    } catch (...) {
+        RCLCPP_ERROR(get_logger(), "Failed to build ROS parameter sync values");
+        return;
+    }
+    if (parameters.empty())
+        return;
+    struct SyncGuard {
+        bool previous;
+        SyncGuard()
+            : previous(parameter_sync_in_progress) {
+            parameter_sync_in_progress = true;
+        }
+        ~SyncGuard() { parameter_sync_in_progress = previous; }
+    } guard;
+    try {
+        const auto results = set_parameters(parameters);
+        for (std::size_t index = 0; index < results.size() && index < parameters.size();
+             ++index) {
+            if (!results[index].successful) {
+                RCLCPP_ERROR(
+                    get_logger(), "Failed to synchronize ROS parameter %s: %s",
+                    parameters[index].get_name().c_str(), results[index].reason.c_str());
+            }
+        }
+    } catch (const std::exception& error) {
+        RCLCPP_ERROR(get_logger(), "Failed to synchronize ROS parameters: %s", error.what());
+    } catch (...) {
+        RCLCPP_ERROR(get_logger(), "Failed to synchronize ROS parameters");
+    }
+}
+
 ValidationResult ParametersHub::apply_transaction(std::vector<Change> changes) {
     std::lock_guard<std::mutex> lock{mutex_};
     ++last_request_;
@@ -644,7 +737,7 @@ ValidationResult ParametersHub::apply_transaction(std::vector<Change> changes) {
         }
     }
 
-    staged_        = Staged{active_version_ + 1, std::move(candidates)};
+    staged_        = Staged{active_version_ + 1, last_request_, std::move(candidates)};
     pending_.store(true, std::memory_order_release);
     last_accepted_ = true;
     last_error_.clear();
@@ -675,24 +768,42 @@ void ParametersHub::commit_pending() {
 
     std::vector<ConfigDeclaration*> applied;
     applied.reserve(staged->configs.size());
-    bool apply_failed = false;
+    std::map<ConfigDeclaration*, std::any> committed_configs;
+    bool apply_failed               = false;
     std::string apply_error;
+    ConfigDeclaration* failed_declaration = nullptr;
     for (auto& [declaration, next] : staged->configs) {
         auto result = ValidationResult::failure("apply did not return a result");
         try {
             result = declaration->apply(old_configs.at(declaration), next);
         } catch (const std::exception& error) {
-            apply_failed = true;
-            apply_error  = error.what();
+            apply_failed       = true;
+            apply_error        = error.what();
+            failed_declaration = declaration;
             break;
         } catch (...) {
-            apply_failed = true;
-            apply_error  = "unknown exception";
+            apply_failed       = true;
+            apply_error        = "unknown exception";
+            failed_declaration = declaration;
             break;
         }
         if (!result.ok) {
-            apply_failed = true;
-            apply_error  = result.error;
+            apply_failed       = true;
+            apply_error        = result.error;
+            failed_declaration = declaration;
+            break;
+        }
+        try {
+            committed_configs.emplace(declaration, declaration->snapshot());
+        } catch (const std::exception& error) {
+            apply_failed       = true;
+            apply_error        = "snapshot failed: " + std::string{error.what()};
+            failed_declaration = declaration;
+            break;
+        } catch (...) {
+            apply_failed       = true;
+            apply_error        = "snapshot failed";
+            failed_declaration = declaration;
             break;
         }
         applied.push_back(declaration);
@@ -700,8 +811,7 @@ void ParametersHub::commit_pending() {
 
     if (apply_failed) {
         bool rollback_failed = false;
-        for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
-            auto* declaration = *it;
+        auto rollback        = [&](ConfigDeclaration* declaration) {
             auto result = ValidationResult::failure("rollback did not return a result");
             try {
                 result = declaration->apply(staged->configs.at(declaration),
@@ -716,15 +826,22 @@ void ParametersHub::commit_pending() {
                 RCLCPP_FATAL(get_logger(), "Rollback apply failed for %s: %s",
                              declaration->component.c_str(), result.error.c_str());
             }
-        }
+        };
+        if (failed_declaration)
+            rollback(failed_declaration);
+        for (auto it = applied.rbegin(); it != applied.rend(); ++it)
+            rollback(*it);
+        sync_ros_parameters(old_configs);
         {
             std::lock_guard<std::mutex> lock{mutex_};
             committing_version_.reset();
-            last_accepted_ = false;
-            last_error_    = "Config apply failed: " + apply_error;
             if (rollback_failed) {
-                fatal_ = true;
-                last_error_ += "; rollback failed";
+                fatal_         = true;
+                last_accepted_ = false;
+                last_error_    = "Config apply failed: " + apply_error + "; rollback failed";
+            } else if (last_request_ == staged->request_id) {
+                last_accepted_ = false;
+                last_error_    = "Config apply failed: " + apply_error;
             }
         }
         return;
@@ -732,12 +849,18 @@ void ParametersHub::commit_pending() {
 
     {
         std::lock_guard<std::mutex> lock{mutex_};
-        for (auto& [declaration, next] : staged->configs)
-            active_[declaration] = std::move(next);
+        for (const auto& [declaration, snapshot] : committed_configs)
+            active_[declaration] = snapshot;
         active_version_ = staged->version;
+    }
+    sync_ros_parameters(committed_configs);
+    {
+        std::lock_guard<std::mutex> lock{mutex_};
         committing_version_.reset();
-        last_accepted_ = true;
-        last_error_.clear();
+        if (last_request_ == staged->request_id) {
+            last_accepted_ = true;
+            last_error_.clear();
+        }
     }
 }
 
@@ -845,16 +968,17 @@ ParametersHub::SaveResult ParametersHub::save() {
 rcl_interfaces::msg::SetParametersResult ParametersHub::on_set_parameters(
     const std::vector<rclcpp::Parameter>& parameters) {
     rcl_interfaces::msg::SetParametersResult result;
-    if (binding_.load()) {
+    if (binding_.load() || parameter_sync_in_progress) {
         result.successful = true;
         return result;
     }
-    std::vector<Change> changes;
-    try {
+    std::vector<Target> targets;
+    targets.reserve(parameters.size());
+    {
         std::lock_guard<std::mutex> lock{mutex_};
         if (fatal_) {
             ++last_request_;
-            last_accepted_ = false;
+            last_accepted_   = false;
             result.successful = false;
             result.reason     = "ParameterHub is in fatal state: " + last_error_;
             return result;
@@ -863,32 +987,52 @@ rcl_interfaces::msg::SetParametersResult ParametersHub::on_set_parameters(
             result.successful = true;
             return result;
         }
+        if (committing_version_ || staged_) {
+            ++last_request_;
+            last_accepted_ = false;
+            last_error_    = committing_version_ ? "a transaction is being committed"
+                                                 : "a staged transaction is pending";
+            result.successful = false;
+            result.reason     = last_error_;
+            return result;
+        }
         for (const auto& parameter : parameters) {
             const auto target = targets_.find(parameter.get_name());
             if (target == targets_.end()) {
                 ++last_request_;
-                last_accepted_ = false;
-                last_error_    = "Unknown parameter: " + parameter.get_name();
+                last_accepted_    = false;
+                last_error_       = "Unknown parameter: " + parameter.get_name();
                 result.successful = false;
                 result.reason     = last_error_;
                 return result;
             }
-            try {
-                changes.push_back(Change{target->second.declaration->component,
-                                         target->second.field,
-                                         parameter_value(target->second, parameter)});
-            } catch (const std::exception& error) {
-                ++last_request_;
-                last_accepted_ = false;
-                last_error_    = error.what();
-                result.successful = false;
-                result.reason     = last_error_;
-                return result;
-            }
+            targets.push_back(target->second);
+        }
+    }
+
+    std::vector<Change> changes;
+    changes.reserve(parameters.size());
+    try {
+        for (std::size_t index = 0; index < parameters.size(); ++index) {
+            const auto& target = targets[index];
+            changes.push_back(Change{target.declaration->component, target.field,
+                                     parameter_value(target, parameters[index])});
         }
     } catch (const std::exception& error) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        ++last_request_;
+        last_accepted_    = false;
+        last_error_       = error.what();
         result.successful = false;
-        result.reason     = error.what();
+        result.reason     = last_error_;
+        return result;
+    } catch (...) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        ++last_request_;
+        last_accepted_    = false;
+        last_error_       = "unknown parameter conversion error";
+        result.successful = false;
+        result.reason     = last_error_;
         return result;
     }
 

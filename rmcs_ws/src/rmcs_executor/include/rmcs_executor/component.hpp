@@ -436,6 +436,8 @@ public:
 
     template <typename Config>
     void register_config(ConfigInterface<Config>& interface, ConfigOptions<Config> options = {}) {
+        if (configs_sealed_)
+            throw std::runtime_error("Configs must be registered before Executor::init()");
         if (interface.registered())
             throw std::runtime_error("The config interface is already registered");
         interface.mark_registered();
@@ -590,6 +592,7 @@ private:
     std::vector<InputDeclaration> input_list_;
     std::vector<OutputDeclaration> output_list_;
     std::vector<ConfigDeclaration> configs_;
+    bool configs_sealed_ = false;
 
     std::vector<std::shared_ptr<Component>> partner_component_list_;
 
