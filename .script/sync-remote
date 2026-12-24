@@ -1,22 +1,85 @@
 #!/bin/python3
 
-import socket
-import selectors
 import os
+import selectors
+import shlex
+import socket
 import subprocess
+import sys
 
 from colorama import Fore, Style
 
 
 RMCS_PATH = os.getenv("RMCS_PATH") or "/workspaces/RMCS"
 SRC_DIR = os.path.join(RMCS_PATH, "rmcs_ws", "install")
-DST_DIR = "ssh://remote//rmcs_install"
+REMOTE_HOST = "remote"
+REMOTE_DIR = "/rmcs_install"
+DST_DIR = f"ssh://{REMOTE_HOST}/{REMOTE_DIR}"
 SOCKET_PATH = "/tmp/sync-remote"
 
 SYNC_FLAG = b"Nothing to do:"
 COLORED_SYNC_FLAG = (
     f"{Fore.LIGHTGREEN_EX}{Style.BRIGHT}Nothing to do{Style.RESET_ALL}:".encode("ascii")
 )
+
+
+def prune_local_dangling_symlinks(root):
+    removed = []
+    if not os.path.isdir(root):
+        return removed
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in filenames + dirnames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path) and not os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    continue
+                removed.append(path)
+                print(f"pruned local dangling symlink: {path}", flush=True)
+    return removed
+
+
+def prune_remote_dangling_symlinks(host, root):
+    removed = []
+    quoted_root = shlex.quote(root)
+    remote_cmd = (
+        f"if [ -d {quoted_root} ]; then "
+        f"find {quoted_root} -xtype l -print -delete; "
+        f"fi"
+    )
+    try:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, remote_cmd],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"[warn] failed to prune remote dangling symlinks: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return removed
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        print(
+            f"[warn] failed to prune remote dangling symlinks: {detail}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return removed
+
+    for line in result.stdout.splitlines():
+        path = line.strip()
+        if path:
+            removed.append(path)
+            print(f"pruned remote dangling symlink: {path}", flush=True)
+    return removed
 
 
 def create_process():
@@ -67,6 +130,9 @@ def finish_connection(conn: socket):
 
 def main():
     selector = selectors.DefaultSelector()
+
+    prune_local_dangling_symlinks(SRC_DIR)
+    prune_remote_dangling_symlinks(REMOTE_HOST, REMOTE_DIR)
 
     process, pipe_stdout = create_process()
     selector.register(pipe_stdout, selectors.EVENT_READ, data=None)
