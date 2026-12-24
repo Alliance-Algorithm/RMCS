@@ -1,5 +1,3 @@
-#include <string>
-
 #include <eigen3/Eigen/Core>
 #include <rclcpp/node.hpp>
 #include <rmcs_executor/component.hpp>
@@ -7,7 +5,6 @@
 #include <rmcs_msgs/chassis_mode.hpp>
 #include <rmcs_msgs/gimbal_mode.hpp>
 #include <rmcs_msgs/gripper_mode.hpp>
-#include <rmcs_msgs/keyboard.hpp>
 #include <rmcs_msgs/switch.hpp>
 #include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
@@ -26,7 +23,6 @@ public:
         register_input("/remote/joystick/left", joystick_left_, false);
         register_input("/remote/joystick/right", joystick_right_, false);
         register_input("/remote/rotary_knob_switch", rotary_knob_switch_, false);
-        register_input("/remote/keyboard", keyboard_, false);
 
         register_output(
             "/tank/priority_mode", priority_mode_, rmcs_msgs::PriorityMode::SHOOTING_PRIORITY);
@@ -42,8 +38,6 @@ public:
             joystick_left_.make_and_bind_directly(Eigen::Vector2d::Zero());
         if (!joystick_right_.ready())
             joystick_right_.make_and_bind_directly(Eigen::Vector2d::Zero());
-        if (!keyboard_.ready())
-            keyboard_.make_and_bind_directly(rmcs_msgs::Keyboard::zero());
         if (!rotary_knob_switch_.ready())
             rotary_knob_switch_.bind_directly(rmcs_msgs::Switch::UNKNOWN);
     }
@@ -54,7 +48,6 @@ public:
         const auto switch_left = *switch_left_;
         const auto switch_right = *switch_right_;
         const auto rotary_knob_switch = *rotary_knob_switch_;
-        const auto keyboard = *keyboard_;
 
         *priority_mode_ = priority_mode_state_;
 
@@ -79,18 +72,17 @@ public:
             }
 
             update_priority_mode(rotary_knob_switch);
-            update_common_modes(switch_left, switch_right, keyboard);
+            update_common_modes(switch_left, switch_right);
             if (priority_mode_state_ == PriorityMode::SHOOTING_PRIORITY) {
-                update_shooting_priority();
+                update_shooting_priority(switch_left, switch_right);
             } else {
-                update_arm_priority(switch_left, switch_right, rotary_knob_switch, keyboard);
+                update_arm_priority(switch_left, switch_right);
             }
         } while (false);
 
         last_switch_left_ = switch_left;
         last_switch_right_ = switch_right;
         last_rotary_knob_switch_ = rotary_knob_switch;
-        last_keyboard_ = keyboard;
     }
 
 private:
@@ -99,6 +91,7 @@ private:
 
         priority_mode_state_ = PriorityMode::SHOOTING_PRIORITY;
         chassis_mode_state_ = ChassisMode::Yaw_Free;
+        shooting_gimbal_mode_state_ = GimbalMode::IMU;
         gimbal_mode_state_ = GimbalMode::IMU;
         arm_mode_state_ = ArmMode::None;
         arm_gripper_mode_state_ = GripperMode::None;
@@ -125,22 +118,7 @@ private:
         *priority_mode_ = priority_mode_state_;
     }
 
-    void update_shooting_gripper_mode(
-        rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
-        using namespace rmcs_msgs;
-
-        if (switch_right == Switch::MIDDLE && last_switch_left_ == Switch::MIDDLE
-            && switch_left == Switch::DOWN) {
-            shooting_gripper_mode_state_ = shooting_gripper_mode_state_ == GripperMode::None
-                                             ? GripperMode::Close
-                                             : GripperMode::None;
-        }
-        *gripper_mode_ = shooting_gripper_mode_state_;
-    }
-
-    void update_common_modes(
-        rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right,
-        const rmcs_msgs::Keyboard& keyboard) {
+    void update_common_modes(rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
         using namespace rmcs_msgs;
 
         if (switch_left == Switch::MIDDLE && last_switch_right_ == Switch::MIDDLE
@@ -148,51 +126,54 @@ private:
             chassis_mode_state_ =
                 chassis_mode_state_ != ChassisMode::SPIN ? ChassisMode::SPIN : ChassisMode::Flow;
         }
+    }
 
-        if (switch_left == Switch::MIDDLE) {
-            if (last_switch_right_ != Switch::UP && switch_right == Switch::UP) {
-                gimbal_mode_state_ =
-                    gimbal_mode_state_ == GimbalMode::IMU ? GimbalMode::ENCODER : GimbalMode::IMU;
-            }
-        } else if (!last_keyboard_.e && keyboard.e) {
-            gimbal_mode_state_ =
-                gimbal_mode_state_ == GimbalMode::IMU ? GimbalMode::ENCODER : GimbalMode::IMU;
-        } else if (!last_keyboard_.c && keyboard.c && gimbal_mode_state_ == GimbalMode::ENCODER) {
-            gimbal_mode_state_ = GimbalMode::IMU;
+    void update_shooting_priority(rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
+        using namespace rmcs_msgs;
+
+        // 方案 A：射击优先下仅左 UP + 右 MIDDLE->DOWN 切换云台 IMU/ENCODER
+        if (switch_left == Switch::UP && last_switch_right_ == Switch::MIDDLE
+            && switch_right == Switch::DOWN) {
+            shooting_gimbal_mode_state_ = shooting_gimbal_mode_state_ == GimbalMode::IMU
+                                            ? GimbalMode::ENCODER
+                                            : GimbalMode::IMU;
         }
+
+        gimbal_mode_state_ = shooting_gimbal_mode_state_;
+        arm_mode_state_ = ArmMode::None;
 
         *chassis_mode_ = chassis_mode_state_;
         *gimbal_mode_ = gimbal_mode_state_;
-    }
-
-    void update_shooting_priority() {
-        using namespace rmcs_msgs;
-
-        arm_mode_state_ = ArmMode::None;
-        arm_gripper_mode_state_ = GripperMode::None;
-
         *arm_mode_ = arm_mode_state_;
         *arm_gripper_mode_ = arm_gripper_mode_state_;
         *gripper_mode_ = shooting_gripper_mode_state_;
     }
 
-    void update_arm_priority(
-        rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right,
-        rmcs_msgs::Switch rotary_knob_switch, const rmcs_msgs::Keyboard& keyboard) {
+    void update_arm_priority(rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
         using namespace rmcs_msgs;
+
+        ChassisMode out_chassis = chassis_mode_state_;
+        GimbalMode out_gimbal = GimbalMode::ENCODER;
 
         if (switch_left == Switch::UP && switch_right == Switch::UP) {
             if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::UP) {
                 arm_mode_state_ = ArmMode::DT7_Control_Position;
             }
+            out_chassis = ChassisMode::None;
         } else if (switch_left == Switch::UP && switch_right == Switch::MIDDLE) {
             if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::MIDDLE) {
                 arm_mode_state_ = ArmMode::DT7_Control_Orientation;
             }
+            out_chassis = ChassisMode::None;
         } else if (switch_left == Switch::UP && switch_right == Switch::DOWN) {
             if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::DOWN) {
                 arm_mode_state_ = ArmMode::Auto_Mining;
             }
+        } else if (
+            switch_left == Switch::MIDDLE
+            && (switch_right == Switch::UP || switch_right == Switch::MIDDLE)) {
+            arm_mode_state_ = ArmMode::None;
+            out_gimbal = GimbalMode::IMU;
         } else if (switch_left == Switch::DOWN && switch_right == Switch::MIDDLE) {
             arm_mode_state_ = ArmMode::None;
             if (joystick_right_->y() > 0.8) {
@@ -201,102 +182,28 @@ private:
                 arm_gripper_mode_state_ = GripperMode::Close;
             }
         } else if (switch_left == Switch::DOWN && switch_right == Switch::UP) {
-            if (rotary_knob_switch != last_rotary_knob_switch_
-                && (rotary_knob_switch == Switch::UP || rotary_knob_switch == Switch::DOWN)) {
-                arm_mode_state_ = ArmMode::Auto_Up_Two_Stairs;
-            }
-            if (keyboard.g && !last_keyboard_.g) {
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Walk;
-                } else if (keyboard.shift && !keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Down_Stairs;
-                }
-            }
-            if (keyboard.b && !last_keyboard_.b) {
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Up_Two_Stairs;
-                } else if (keyboard.shift && !keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Up_One_Stairs;
-                } else if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Up_Compensation;
-                }
-            }
-            if (keyboard.w && !last_keyboard_.w) {
-                arm_mode_state_ = ArmMode::Auto_Spin;
-            }
-            if (keyboard.e && !last_keyboard_.e) {
-                if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Calibration;
-                } else if (keyboard.shift && !keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Yaw_Close;
-                }
-            }
-            if (keyboard.a && !last_keyboard_.a) {
-                if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Extract_LF;
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    arm_mode_state_ = ArmMode::Auto_Storage_LF;
-                }
-            }
-            if (keyboard.s && !last_keyboard_.s) {
-                if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Extract_LB;
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    arm_mode_state_ = ArmMode::Auto_Storage_LB;
-                }
-            }
-            if (keyboard.d && !last_keyboard_.d) {
-                if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Extract_RB;
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    arm_mode_state_ = ArmMode::Auto_Storage_RB;
-                }
-            }
-            if (keyboard.f && !last_keyboard_.f) {
-                if (!keyboard.shift && keyboard.ctrl) {
-                    arm_mode_state_ = ArmMode::Auto_Extract_RF;
-                } else if (!keyboard.ctrl && keyboard.shift) {
-                    arm_mode_state_ = ArmMode::Auto_Storage_RF;
-                }
-            }
-            if (keyboard.c && !last_keyboard_.c) {
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    if (chassis_type_ == "lunar_rover") {
-                        arm_mode_state_ = ArmMode::Auto_Five_Mine;
-                    } else if (chassis_type_ == "climber") {
-                        arm_mode_state_ = ArmMode::Auto_Three_Mine_First;
-                    }
-                } else if (!keyboard.ctrl && keyboard.shift && chassis_type_ == "climber") {
-                    arm_mode_state_ = ArmMode::Auto_Three_Mine_Second;
-                }
-            }
-            if (keyboard.z && !last_keyboard_.z) {
-                if (!keyboard.shift && !keyboard.ctrl) {
-                    arm_gripper_mode_state_ = GripperMode::Open;
-                } else if (keyboard.shift && keyboard.ctrl) {
-                    arm_gripper_mode_state_ = GripperMode::Calibrate;
-                }
-            }
-            if (keyboard.x && !last_keyboard_.x) {
-                arm_gripper_mode_state_ = GripperMode::Close;
-            }
-            if (keyboard.r && !last_keyboard_.r) {
-                arm_mode_state_ = ArmMode::Custome;
+            arm_mode_state_ = ArmMode::None;
+            if (last_switch_right_ == Switch::MIDDLE && switch_right == Switch::UP) {
+                shooting_gripper_mode_state_ = shooting_gripper_mode_state_ == GripperMode::None
+                                                 ? GripperMode::Close
+                                                 : GripperMode::None;
             }
         } else {
             arm_mode_state_ = ArmMode::None;
         }
 
-        update_shooting_gripper_mode(switch_left, switch_right);
+        gimbal_mode_state_ = out_gimbal;
 
+        *chassis_mode_ = out_chassis;
+        *gimbal_mode_ = gimbal_mode_state_;
         *arm_mode_ = arm_mode_state_;
         *arm_gripper_mode_ = arm_gripper_mode_state_;
+        *gripper_mode_ = shooting_gripper_mode_state_;
     }
-
-    const std::string chassis_type_{node::param_or<std::string>("chassis_type", "")};
 
     rmcs_msgs::PriorityMode priority_mode_state_ = rmcs_msgs::PriorityMode::SHOOTING_PRIORITY;
     rmcs_msgs::ChassisMode chassis_mode_state_ = rmcs_msgs::ChassisMode::Yaw_Free;
+    rmcs_msgs::GimbalMode shooting_gimbal_mode_state_ = rmcs_msgs::GimbalMode::IMU;
     rmcs_msgs::GimbalMode gimbal_mode_state_ = rmcs_msgs::GimbalMode::IMU;
     rmcs_msgs::ArmMode arm_mode_state_ = rmcs_msgs::ArmMode::None;
     rmcs_msgs::GripperMode arm_gripper_mode_state_ = rmcs_msgs::GripperMode::None;
@@ -308,12 +215,10 @@ private:
     InputInterface<Eigen::Vector2d> joystick_left_;
     InputInterface<Eigen::Vector2d> joystick_right_;
     InputInterface<rmcs_msgs::Switch> rotary_knob_switch_;
-    InputInterface<rmcs_msgs::Keyboard> keyboard_;
 
     rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;
     rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;
     rmcs_msgs::Switch last_rotary_knob_switch_ = rmcs_msgs::Switch::UNKNOWN;
-    rmcs_msgs::Keyboard last_keyboard_ = rmcs_msgs::Keyboard::zero();
 
     OutputInterface<rmcs_msgs::PriorityMode> priority_mode_;
     OutputInterface<rmcs_msgs::ChassisMode> chassis_mode_;

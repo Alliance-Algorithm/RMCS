@@ -579,7 +579,6 @@ private:
             // can_scan_step();
             // return;
 
-            const bool jimi_ready = jimi_enable(dr16, joint3_, joint4_);
             auto tx = board_->start_transmit();
 
             static bool even = false;
@@ -597,7 +596,7 @@ private:
                     Spec::kCans.kCan1,
                     {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
-                if (jimi_ready) {
+                if (jimi_enable(dr16, tx, joint3_, joint4_)) {
                     const bool mit_pid_enabled = !pid_enabled_.ready() || *pid_enabled_;
                     const bool j3_mit_active =
                         mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 3);
@@ -665,38 +664,30 @@ private:
         }
 
     private:
-        template <typename... JimiMotors>
-        bool jimi_enable(const device::Dr16& dr16, JimiMotors&... motors) {
+        template <typename Tx, typename... JimiMotors>
+        bool jimi_enable(const device::Dr16& dr16, Tx& tx, JimiMotors&... motors) {
             const auto switch_left = dr16.switch_left();
             const auto switch_right = dr16.switch_right();
 
             static int enable_step = 0;
-            static bool even = false;
 
             if ((switch_left == rmcs_msgs::Switch::UNKNOWN
                  || switch_right == rmcs_msgs::Switch::UNKNOWN)
                 || (switch_left == rmcs_msgs::Switch::DOWN
                     && switch_right == rmcs_msgs::Switch::DOWN)) {
-                auto tx = board_->start_transmit();
                 (..., tx.can_transmit(
                           Spec::kCans.kCan0, {.can_id = motors.get_close_id(),
                                               .can_data = motors.close_command().as_bytes()}));
 
                 enable_step = 0;
-                even = false;
                 return false;
             }
 
-            constexpr int kClearErrorCount = 5;
-            constexpr int kEnableCount = 5;
+            constexpr int kClearErrorCount = 1;
+            constexpr int kEnableCount = 1;
             if (enable_step >= kClearErrorCount + kEnableCount)
                 return true;
 
-            even = !even;
-            if (!even)
-                return false;
-
-            auto tx = board_->start_transmit();
             if (enable_step < kClearErrorCount) {
                 (...,
                  tx.can_transmit(

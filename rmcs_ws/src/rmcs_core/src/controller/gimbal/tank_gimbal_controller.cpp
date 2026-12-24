@@ -9,6 +9,7 @@
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/gimbal_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/normalize_angle.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
@@ -37,6 +38,7 @@ public:
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/mouse/velocity", mouse_velocity_, false);
+        register_input("/tank/priority_mode", priority_mode_);
         register_input("/gimbal/mode", gimbal_mode_);
 
         register_input("/tf", tf_, false);
@@ -217,23 +219,29 @@ private:
         *yaw_angle_error_ = kNaN;
         *pitch_angle_error_ = kNaN;
 
-        if (std::isnan(encoder_top_yaw_target_)) {
+        const bool init_yaw = std::isnan(encoder_top_yaw_target_);
+        const bool init_pitch = std::isnan(encoder_pitch_target_);
+        if (init_yaw) {
             encoder_top_yaw_target_ =
                 std::clamp(*top_yaw_angle_, top_yaw_min_angle_, top_yaw_max_angle_);
-        } else {
-            const double yaw_shift = encoder_joystick_sensitivity_ * joystick_right_->y()
-                                   + encoder_mouse_sensitivity_ * mouse_velocity_->y();
-            encoder_top_yaw_target_ = std::clamp(
-                encoder_top_yaw_target_ + yaw_shift, top_yaw_min_angle_, top_yaw_max_angle_);
+        }
+        if (init_pitch) {
+            encoder_pitch_target_ = std::clamp(*pitch_angle_, pitch_min_angle_, pitch_max_angle_);
         }
 
-        if (std::isnan(encoder_pitch_target_)) {
-            encoder_pitch_target_ = std::clamp(*pitch_angle_, pitch_min_angle_, pitch_max_angle_);
-        } else {
-            const double pitch_shift = -encoder_joystick_sensitivity_ * joystick_right_->x()
-                                     + encoder_mouse_pitch_sensitivity_ * mouse_velocity_->x();
-            encoder_pitch_target_ = std::clamp(
-                encoder_pitch_target_ + pitch_shift, pitch_min_angle_, pitch_max_angle_);
+        if (*priority_mode_ == rmcs_msgs::PriorityMode::SHOOTING_PRIORITY) {
+            if (!init_yaw) {
+                const double yaw_shift = encoder_joystick_sensitivity_ * joystick_right_->y()
+                                       + encoder_mouse_sensitivity_ * mouse_velocity_->y();
+                encoder_top_yaw_target_ = std::clamp(
+                    encoder_top_yaw_target_ + yaw_shift, top_yaw_min_angle_, top_yaw_max_angle_);
+            }
+            if (!init_pitch) {
+                const double pitch_shift = -encoder_joystick_sensitivity_ * joystick_right_->x()
+                                         + encoder_mouse_pitch_sensitivity_ * mouse_velocity_->x();
+                encoder_pitch_target_ = std::clamp(
+                    encoder_pitch_target_ + pitch_shift, pitch_min_angle_, pitch_max_angle_);
+            }
         }
 
         // Bottom yaw holds fixed encoder angle; top yaw & pitch track encoder targets precisely.
@@ -283,6 +291,7 @@ private:
     InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<Eigen::Vector2d> mouse_velocity_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
     InputInterface<rmcs_msgs::GimbalMode> gimbal_mode_;
 
     InputInterface<Tf> tf_;

@@ -78,7 +78,7 @@ public:
         register_input("/arm/gripper_mode", arm_gripper_mode_);
         register_output("/arm/enable_flag", is_arm_enable, false);
 
-        register_input("/referee/image_transmission/custom", custom_data_);
+        register_input("/referee/image_transmission/custom", custom_data_, false);
 
         for (int64_t i = 0; i < num_axis_; ++i) {
             const std::string joint_prefix = "/arm/joint_" + std::to_string(i + 1);
@@ -93,11 +93,11 @@ public:
         register_output("/arm/gripper/target_theta", gripper_target_theta, NAN);
         register_output("/arm/gripper/calibration_done", gripper_calibration_trigger_, false);
 
-        register_input("/arm/image_pitch/motor/angle", image_pitch_theta_, NAN);
+        register_input("/arm/image_pitch/motor/angle", image_pitch_theta_, false);
         register_output("/arm/image_pitch/target_theta", image_pitch_target_theta_, NAN);
         register_output("/arm/custom_big_yaw", custom_big_yaw_output_, 0.0);
 
-        register_input("/auto_mine/pillar_pose", pillar_pose_);
+        register_input("/auto_mine/pillar_pose", pillar_pose_, false);
 
         // log_dog_.reset(1000);
 
@@ -115,6 +115,16 @@ public:
         if (worker_thread_.joinable())
             worker_thread_.join();
         mtc_machine_.stop();
+    }
+
+    void before_updating() override {
+        if (!custom_data_.ready())
+            custom_data_.make_and_bind_directly(std::array<uint8_t, 30>{});
+        if (!image_pitch_theta_.ready())
+            image_pitch_theta_.make_and_bind_directly(static_cast<double>(NAN));
+        if (!pillar_pose_.ready())
+            pillar_pose_.make_and_bind_directly(
+                std::array<double, 6>{NAN, NAN, NAN, NAN, NAN, NAN});
     }
 
     void update() override {
@@ -264,9 +274,7 @@ private:
                                     Q_result_.direction.z()}})},
                      };
                  }}},
-            // {ArmMode::Auto_Up_Two_Stairs, MtcRecipe{.blocks = {"current_start",
-            // "auto_up_two_stairs"}}}, {ArmMode::Auto_Up_One_Stairs, MtcRecipe{.blocks =
-            // {"current_start", "auto_up_one_stairs"}}}, {ArmMode::Auto_Down_Stairs,
+            // {ArmMode::Auto_Down_Stairs,
             // MtcRecipe{.blocks = {"current_start", "auto_down_stairs"}}},
 
         };
@@ -282,9 +290,6 @@ private:
         switch (mode) {
         case ArmMode::Auto_Walk: image_pitch_theta1_offset_ = 0.56; break;
         case ArmMode::Auto_Down_Stairs: image_pitch_theta1_offset_ = 0.70; break;
-        case ArmMode::Auto_Up_Two_Stairs:
-        case ArmMode::Auto_Up_One_Stairs:
-        case ArmMode::Auto_Up_Compensation: image_pitch_theta1_offset_ = 1.2; break;
         case ArmMode::Auto_Spin: image_pitch_theta1_offset_ = 0.16; break;
         case ArmMode::Auto_Extract_LF:
         case ArmMode::Auto_Storage_LF:

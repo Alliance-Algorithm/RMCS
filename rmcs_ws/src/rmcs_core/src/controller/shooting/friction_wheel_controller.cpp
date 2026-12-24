@@ -101,7 +101,6 @@ public:
             }
         } else {
             reset_all_controls();
-            return;
         }
 
         last_switch_right_ = switch_right;

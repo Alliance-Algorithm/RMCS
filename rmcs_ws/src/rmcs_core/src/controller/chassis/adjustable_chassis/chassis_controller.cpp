@@ -14,6 +14,7 @@
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/chassis_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
 namespace rmcs_core::controller::chassis {
@@ -34,6 +35,7 @@ public:
         register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/switch/left", switch_left_);
+        register_input("/tank/priority_mode", priority_mode_);
         register_input("/chassis/control_mode", chassis_control_mode_);
 
         register_input("/gimbal/yaw/angle", gimbal_yaw_angle_, false);
@@ -168,11 +170,13 @@ private:
             spinning_forward_ = !spinning_forward_;
         }
 
-        if (switch_right == Switch::DOWN && last_switch_left_ == Switch::MIDDLE
-            && switch_left == Switch::UP) {
-            climber_step_ = (climber_step_ + 1) % kClimberStepCount;
-            apply_climber_state();
-            node::info("Climber step -> {} ({}).", climber_step_, climber_.state_str());
+        if (*priority_mode_ == PriorityMode::SHOOTING_PRIORITY) {
+            if (switch_right == Switch::DOWN && last_switch_left_ == Switch::MIDDLE
+                && switch_left == Switch::UP) {
+                climber_step_ = (climber_step_ + 1) % kClimberStepCount;
+                apply_climber_state();
+                node::info("Climber step -> {} ({}).", climber_step_, climber_.state_str());
+            }
         }
 
         if (mode != ChassisMode::Flow && chassis_mode_ == ChassisMode::Flow) {
@@ -303,6 +307,7 @@ private:
     InputInterface<Eigen::Vector2d> joystick_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<rmcs_msgs::Switch> switch_left_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
     InputInterface<rmcs_msgs::ChassisMode> chassis_control_mode_;
 
     bool initial_check_done_ = false;

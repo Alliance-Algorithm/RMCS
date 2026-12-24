@@ -20,12 +20,10 @@ rmcs_executor:
       - rmcs_core::controller::chassis::SteeringWheelController -> steering_wheel_controller
       - rmcs_core::controller::chassis::TankStabilizingController -> tank_stabilizing_controller
 
-      # - rmcs_core::controller::gimbal::TankGimbalController -> tank_gimbal_controller
-      - rmcs_core::controller::identification::SweptFrequencyController -> bottom_yaw_sweep
-      - rmcs_core::controller::identification::SweptFrequencyController -> top_yaw_sweep
+      - rmcs_core::controller::gimbal::TankGimbalController -> tank_gimbal_controller
 
       - rmcs_core::controller::arm::ArmConfig -> arm_config
-      - rmcs_core::controller::arm::ArmTestController -> arm_test_controller
+      - rmcs_core::controller::arm::TankArmController -> tank_arm_controller
       - rmcs_core::controller::arm::ArmSolver -> arm_solver
       
       - rmcs_core::referee::Status -> referee_status
@@ -53,10 +51,10 @@ tank:
     board_serial_chassis_board: "AF-69F8-D0D2-1D17-521E-DE0A-A151-BC6F-9B12"
     board_serial_arm_board: "AF-0EDD-1522-6333-E938-B50C-4FCE-5102-52EE"
     board_serial_shooting_board: "AF-D74E-1D8F-17BA-BE04-4A81-6AC2-5143-FEBD"
-    steering_left_front_zero_point: 3054
-    steering_left_back_zero_point: 428
-    steering_right_back_zero_point: 3739
-    steering_right_front_zero_point: 2387
+    steering_left_front_zero_point: 4469
+    steering_left_back_zero_point: 4432
+    steering_right_back_zero_point: 1750
+    steering_right_front_zero_point: 5176
     joint1_zero_point: 0
     joint2_zero_point: 3199
     joint3_zero_point: 29671
@@ -66,9 +64,9 @@ tank:
     joint7_zero_point: 32003
     gripper_zero_point: 11398
 
-    pitch_zero_point: 25365
-    top_yaw_zero_point: 4459
-    bottom_yaw_zero_point: 39745
+    pitch_zero_point: 28339
+    top_yaw_zero_point: 4593
+    bottom_yaw_zero_point: 25148
     imu_rpy: [0.0, 0.0, 3.1415926]
 
     # 切换到 MIT 模式后需在此调整 PID 参数
@@ -126,6 +124,14 @@ arm_config:
   ros__parameters:
     theta_jump_threshold: 0.1
     theta_jump_window_ms: 30
+
+tank_arm_controller:
+  ros__parameters:
+    gripper_step: 7.0
+    gripper_open_angle: 7.9
+    gripper_close_angle: 0.4
+    image_pitch_qmin: -0.7
+    image_pitch_qmax: 2.2
 
 arm_solver:
   ros__parameters:
@@ -301,56 +307,6 @@ tank_gimbal_controller:
     bottom_yaw_velocity_ki: 0.0
     bottom_yaw_velocity_kd: 0.0
 
-bottom_yaw_sweep:
-  ros__parameters:
-    target: /gimbal/bottom_yaw
-    sweep: true          # 改扫小 yaw 时把这里改为 false
-    pid: true            # 叠加柔和位置环防跑飞/缠线
-    logarithmic: true
-    dc_offset: 0.0
-
-    start_freq: 0.5      # Hz
-    end_freq: 40.0       # Hz
-    duration: 20.0       # s
-    amplitude: 0.5       # N·m，先从小幅值试探，确认安全再加
-
-    setpoint: 0.0        # rad
-    position_kp: 6.0
-    position_ki: 0.0
-    position_kd: 0.0
-    position_output_min: -4.0
-    position_output_max: 4.0
-    velocity_kp: 0.6
-    velocity_ki: 0.0
-    velocity_kd: 0.0
-    velocity_output_min: -5.0
-    velocity_output_max: 5.0
-
-top_yaw_sweep:
-  ros__parameters:
-    target: /gimbal/top_yaw
-    sweep: false         # 改扫小 yaw 时把这里改为 true
-    pid: true
-    logarithmic: true
-    dc_offset: 0.0
-
-    start_freq: 0.5      # Hz
-    end_freq: 40.0       # Hz
-    duration: 20.0       # s
-    amplitude: 0.3       # N·m，小 yaw 有限位 [-0.97, 0.498]，务必从小幅值开始
-
-    setpoint: 0.0        # rad（确认机械中位在限位区间内）
-    position_kp: 8.0
-    position_ki: 0.0
-    position_kd: 0.0
-    position_output_min: -4.0
-    position_output_max: 4.0
-    velocity_kp: 0.6
-    velocity_ki: 0.0
-    velocity_kd: 0.0
-    velocity_output_min: -3.0
-    velocity_output_max: 3.0
-
 gimbal_position:
   ros__parameters:
     yaw_min_angle: -0.71
@@ -519,15 +475,15 @@ auto_aim_component:
 value_broadcaster:
   ros__parameters:
     forward_list:
-      - /gimbal/yaw/angle
-      - /gimbal/top_yaw/angle
-      - /gimbal/bottom_yaw/angle
-      - /gimbal/pitch/angle
-      # - /shooting/friction_motor/upper/velocity
+      # - /gimbal/yaw/angle
+      # - /gimbal/top_yaw/angle
+      # - /gimbal/bottom_yaw/angle
+      # - /gimbal/pitch/angle
+      - /shooting/friction_motor/upper/velocity
       # - /shooting/friction_motor/upper/torque
-      # - /shooting/friction_motor/left/velocity
+      - /shooting/friction_motor/left/velocity
       # - /shooting/friction_motor/left/torque
-      # - /shooting/friction_motor/right/velocity
+      - /shooting/friction_motor/right/velocity
       # - /shooting/friction_motor/right/torque
       # # 摩擦轮状态
       # - /gimbal/friction_ready
