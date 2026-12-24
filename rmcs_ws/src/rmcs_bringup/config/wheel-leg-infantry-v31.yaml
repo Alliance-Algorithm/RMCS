@@ -43,7 +43,7 @@ wheel_leg:
 wheel_leg_chassis_controller:
   ros__parameters:
     vx_max: 2.0 # [m/s] V31 forward/backward speed limit
-    spin_yaw_rate_rpm: 150.0 # [rpm] V31 spin target (policy_yaw_limit is 160 rpm)
+    spin_yaw_rate_rpm: 120.0 # [rpm] V31 spin target (policy_yaw_limit is 160 rpm)
     yaw_stick_rate: 3.141592653589793
     yaw_rate_max: 5.0
     following_velocity_kp: 10.0

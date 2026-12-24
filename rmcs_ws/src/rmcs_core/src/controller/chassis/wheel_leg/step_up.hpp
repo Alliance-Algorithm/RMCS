@@ -14,24 +14,18 @@
 
 namespace rmcs_core::controller::chassis::wheel_leg {
 
-// Impact-triggered deterministic 20 cm (+/-1 cm) 3-stage step-up maneuver verified in MuJoCo
-// (V28 23 kg real2sim plant, 100% pass across 0.70-1.15 m/s and 19-21 cm steps, zero flat-ground
-// false triggers):
-//   0: kIdle         - RL running normally; monitors speed-armed impact signature.
-//   1: kPushTorso    - Immediately cuts RL; vaults chassis belly onto the step top.
-//   2: kLiftBackUp   - Holds knee extended (never folds early!) and swings leg up & back in
-//                      common-mode until wheel bottom is confirmed strictly above the step top.
-//   3: kRetractToCom - Smoothstep straight-line retract in body-frame (x_b, z_b) coordinates
-//                      directly to under the chassis CoM at minimum height, then hands off
-//                      directly to RL (policy_height = kHeightMin, vx = 0, follow mode).
-// Default disabled in C++ (Config::enabled = false); opt in via YAML step_up_enabled: true.
+// Impact-triggered step-up controller.
+// Phases: kPushTorso (vault chassis onto step) -> kLiftBackUp (lift extended leg above step)
+// -> kFoldHorizontal (fold knee clear of edge) -> kSwingToCom (place wheels under CoM and
+// hand off to RL at minimum height).
 class StepUpController {
 public:
     enum class Phase : int {
         kIdle = 0,
         kPushTorso = 1,
         kLiftBackUp = 2,
-        kRetractToCom = 3,
+        kFoldHorizontal = 3,
+        kSwingToCom = 4,
     };
 
     struct Config {
@@ -102,8 +96,10 @@ public:
             return "PUSH_TORSO";
         case Phase::kLiftBackUp:
             return "LIFT_BACK_UP";
-        case Phase::kRetractToCom:
-            return "RETRACT_TO_COM";
+        case Phase::kFoldHorizontal:
+            return "FOLD_HORIZONTAL";
+        case Phase::kSwingToCom:
+            return "SWING_TO_COM";
         }
         return "UNKNOWN";
     }
@@ -117,8 +113,7 @@ public:
         base_xw_ = 0.;
         base_x_rel_step_ = 0.;
         lift_hold_delta_ = 1.15;
-        retract_start_xb_ = -0.32;
-        retract_start_zb_ = -0.04;
+        fold_hold_common_ = 1.35;
         target_common_ = 0.;
         target_delta_ = 0.5;
         target_legs_ = kPolicyReferenceLegs;
@@ -225,7 +220,7 @@ public:
             target[4] = +6.0;
             target[5] = -6.0;
             wheel_tau_cap = config_.push_torque_cap;
-            if ((base_x_rel_step_ >= 0.14 && phase_time_s_ >= 0.10)
+            if ((base_x_rel_step_ >= 0.14 && phase_time_s_ >= 0.08)
                 || phase_time_s_ >= config_.push_duration_s) {
                 phase_ = Phase::kLiftBackUp;
                 phase_time_s_ = 0.;
@@ -246,23 +241,48 @@ public:
             target[5] = 0.;
             wheel_tau_cap = 0.5;
             if ((wheel_clear_est >= config_.lift_min_clearance_m && common_avg >= 1.10
-                 && phase_time_s_ >= 0.08)
+                 && phase_time_s_ >= 0.04)
                 || phase_time_s_ >= config_.lift_timeout_s) {
-                phase_ = Phase::kRetractToCom;
+                phase_ = Phase::kFoldHorizontal;
                 phase_time_s_ = 0.;
-                retract_start_xb_ = xw_b;
-                retract_start_zb_ = zw_b;
+                fold_hold_common_ = std::clamp(std::max(common_avg, target_common_), 1.15, 1.60);
+                // Drop any upward target lead so knee folding starts pulling on the first tick.
+                target_delta_ = std::min(target_delta_, delta_avg);
             }
-        } else if (phase_ == Phase::kRetractToCom) {
-            // Stage 3: Smoothstep straight-line retract in body coordinates directly to under
-            // the chassis CoM at minimum height, then hand off straight to RL.
-            const double s_lin = std::min(1.0, phase_time_s_ / config_.retract_duration_s);
-            const double s = s_lin * s_lin * (3.0 - 2.0 * s_lin);
-            const double x_des = retract_start_xb_ + s * (config_.com_target_x_b - retract_start_xb_);
-            const double z_des = retract_start_zb_ + s * (config_.com_target_z_b - retract_start_zb_);
-            const auto [c_ik, d_ik] = wheel_ik_body(x_des, z_des, config_.max_delta_rad);
-            c_des = c_ik;
-            d_des = d_ik;
+        } else if (phase_ == Phase::kFoldHorizontal) {
+            // Stage 3: Fold knee horizontally at constant fold_rate_rad_s (no cubic start/stop
+            // dead-zone) while holding the rear lifted hip angle clear of the step edge.
+            const auto [c_com, d_com] =
+                wheel_ik_body(config_.com_target_x_b, config_.com_target_z_b, config_.max_delta_rad);
+            (void)c_com;
+            const double c_horiz =
+                std::clamp(0.5 * std::numbers::pi - kWheelAngleOffset - pitch_rad, 1.15, 1.60);
+            c_des = std::max(fold_hold_common_, std::min(c_horiz, fold_hold_common_ + 0.15));
+            d_des = d_com;
+            c_rate = std::min(2.5, config_.swing_rate_rad_s);
+            d_rate = config_.fold_rate_rad_s;
+            target[4] = 0.;
+            target[5] = 0.;
+            wheel_tau_cap = 0.5;
+            // Blend into hip swing as soon as the wheel is pulled well clear of the step edge;
+            // kSwingToCom finishes the remaining few degrees of fold seamlessly in parallel.
+            const bool folded =
+                (delta_avg <= d_com + 0.22) && (target_delta_ <= d_com + 0.12)
+                && (phase_time_s_ >= 0.05);
+            const double fold_timeout = std::max(0.35, config_.retract_duration_s);
+            if (folded || phase_time_s_ >= fold_timeout) {
+                phase_ = Phase::kSwingToCom;
+                phase_time_s_ = 0.;
+                // Remove any rear target lead so downward hip swing begins immediately.
+                target_common_ = std::min(target_common_, common_avg);
+            }
+        } else if (phase_ == Phase::kSwingToCom) {
+            // Stage 4: Keep knee folded at d_com and swing hip directly at swing_rate_rad_s
+            // (no cubic start/stop pause) to place the wheels under the CoM, then hand off to RL.
+            const auto [c_com, d_com] =
+                wheel_ik_body(config_.com_target_x_b, config_.com_target_z_b, config_.max_delta_rad);
+            c_des = c_com;
+            d_des = d_com;
             c_rate = config_.swing_rate_rad_s;
             d_rate = config_.fold_rate_rad_s;
             const double yaw_corr = std::clamp(config_.settle_yaw_kp * yaw_err, -3.0, 3.0);
@@ -271,8 +291,12 @@ public:
             wheel_tau_cap = config_.retract_wheel_tau_cap;
             const double err_xb = std::abs(xw_b - config_.com_target_x_b);
             const double err_zb = std::abs(zw_b - config_.com_target_z_b);
-            const double err_c = std::abs(common_avg - c_des);
-            if ((s_lin >= 1.0 && err_xb < 0.018 && err_zb < 0.020 && err_c < 0.10)
+            const double err_c = std::abs(common_avg - c_com);
+            const double err_d = std::abs(delta_avg - d_com);
+            const bool target_reached =
+                std::abs(target_common_ - c_com) < 0.03 && std::abs(target_delta_ - d_com) < 0.03;
+            if ((target_reached && err_c < 0.12 && err_d < 0.14 && err_xb < 0.030
+                 && err_zb < 0.030)
                 || phase_time_s_ >= config_.retract_timeout_s) {
                 reset();
                 return true;
@@ -448,8 +472,7 @@ private:
     double base_xw_ = 0.;
     double base_x_rel_step_ = 0.;
     double lift_hold_delta_ = 1.15;
-    double retract_start_xb_ = -0.32;
-    double retract_start_zb_ = -0.04;
+    double fold_hold_common_ = 1.35;
     double target_common_ = 0.;
     double target_delta_ = 0.5;
     LegVector target_legs_{kPolicyReferenceLegs};

@@ -245,6 +245,15 @@ private:
                     "yaw drive={} status1=0x{:02X} motor_state=0x{:02X} error_state=0x{:02X}",
                     device::LkMotorDriveScheduler::phase_name(gimbal_yaw_motor_.drive_phase()),
                     feedback.command, feedback.motor_state, feedback.error_state));
+            lines.push_back(
+                std::format(
+                    "dm ready={} blockers=0x{:X} lh=0x{:X}(latched={}) lk=0x{:X}(latched={}) "
+                    "rh=0x{:X}(latched={}) rk=0x{:X}(latched={})",
+                    *control_ready_, *ready_blockers_, chassis_left_hip_motor_.status(),
+                    chassis_left_hip_motor_.fault_latched(), chassis_left_knee_motor_.status(),
+                    chassis_left_knee_motor_.fault_latched(), chassis_right_hip_motor_.status(),
+                    chassis_right_hip_motor_.fault_latched(), chassis_right_knee_motor_.status(),
+                    chassis_right_knee_motor_.fault_latched()));
             return lines;
         }
         int64_t yaw_raw_angle() const { return gimbal_yaw_motor_.last_raw_angle(); }
@@ -324,22 +333,25 @@ private:
                          CanPacket8::PaddingQuarter{}, supercap_.generate_command()}
                          .as_bytes()});
 
-            builder.can_transmit(
-                Spec::kCans.kCan1,
-                {.can_id = chassis_left_hip_motor_.send_id(),
-                 .can_data = chassis_left_hip_motor_.generate_command().as_bytes()});
+            // Send higher CAN IDs (0x02) before lower IDs (0x01) on each bus, interleaved across
+            // CAN1/CAN2. With MCAN DAR=1, a motor 0x01 reply beats a trailing 0x02 TX and drops
+            // it; sending 0x02 first lets our 0x01 TX win arbitration while the motor retransmits.
             builder.can_transmit(
                 Spec::kCans.kCan1,
                 {.can_id = chassis_right_hip_motor_.send_id(),
                  .can_data = chassis_right_hip_motor_.generate_command().as_bytes()});
             builder.can_transmit(
                 Spec::kCans.kCan2,
-                {.can_id = chassis_left_knee_motor_.send_id(),
-                 .can_data = chassis_left_knee_motor_.generate_command().as_bytes()});
-            builder.can_transmit(
-                Spec::kCans.kCan2,
                 {.can_id = chassis_right_knee_motor_.send_id(),
                  .can_data = chassis_right_knee_motor_.generate_command().as_bytes()});
+            builder.can_transmit(
+                Spec::kCans.kCan1,
+                {.can_id = chassis_left_hip_motor_.send_id(),
+                 .can_data = chassis_left_hip_motor_.generate_command().as_bytes()});
+            builder.can_transmit(
+                Spec::kCans.kCan2,
+                {.can_id = chassis_left_knee_motor_.send_id(),
+                 .can_data = chassis_left_knee_motor_.generate_command().as_bytes()});
             if (auto packet = gimbal_yaw_motor_.generate_drive_command(gimbal_requested))
                 builder.can_transmit(
                     Spec::kCans.kCan3, {.can_id = 0x141, .can_data = packet->as_bytes()});

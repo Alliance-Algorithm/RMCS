@@ -83,14 +83,15 @@ public:
         using rmcs_msgs::Switch;
 
         const auto left = *switch_left_, right = *switch_right_;
-        if (left == Switch::UNKNOWN || right == Switch::UNKNOWN
-            || (left == Switch::DOWN && right == Switch::DOWN)) {
-            if (!resetting_) {
+        const bool double_down = left == Switch::DOWN && right == Switch::DOWN;
+        if (left == Switch::UNKNOWN || right == Switch::UNKNOWN || double_down) {
+            const bool double_down_edge = double_down && !last_double_down_;
+            if (!resetting_ || double_down_edge) {
                 ++*reset_count_;
                 reset_all_controls();
             }
             resetting_ = true;
-            disarm_pending_ = left == Switch::DOWN && right == Switch::DOWN;
+            disarm_pending_ = double_down;
         } else {
             resetting_ = false;
             update_arming(left, right);
@@ -101,6 +102,7 @@ public:
                 update_jump_request(left, right);
             }
         }
+        last_double_down_ = double_down;
         last_switch_left_ = left;
         last_switch_right_ = right;
         last_keyboard_ = *keyboard_;
@@ -270,7 +272,8 @@ private:
     double vx_max_, spin_yaw_rate_, yaw_stick_rate_, yaw_rate_max_, deadzone_;
     double height_min_, height_max_, nominal_height_, height_rate_;
 
-    bool armed_ = false, was_armed_ = false, disarm_pending_ = false, resetting_ = false;
+    bool armed_ = false, was_armed_ = false, disarm_pending_ = false, resetting_ = false,
+         last_double_down_ = false;
     bool spin_forward_ = true;
     int height_preset_ = 0;
     rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;

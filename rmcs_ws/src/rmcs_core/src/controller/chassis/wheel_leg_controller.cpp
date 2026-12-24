@@ -112,6 +112,7 @@ public:
         register_input("/wheel_leg/imu/acceleration", acceleration_);
         register_input("/gimbal/yaw/angle", recovery_yaw_);
         register_input("/wheel_leg/control_ready", control_ready_);
+        register_input("/wheel_leg/control_ready_blockers", ready_blockers_, false);
         register_input("/chassis/control_enable", control_enable_);
         register_input("/chassis/control_velocity", control_velocity_);
         register_input("/chassis/control_height", control_height_);
@@ -282,6 +283,7 @@ private:
     static constexpr std::size_t kPdDivisor = 5;
     static constexpr std::size_t kActionTimeoutTicks = 60;
     static constexpr std::size_t kDriveLossTicks = 100;
+    static constexpr std::size_t kReadyWarnDelayTicks = 200;
     static constexpr double kRcAutoJumpMinVxCmd = 0.20;
     static constexpr double kRcAutoJumpMinWheelVx = 0.35;
 
@@ -295,6 +297,8 @@ private:
         *recovery_direction_ = 0.;
         *recovery_yaw_active_ = false;
         last_yaw_warning_.reset();
+        waiting_since_tick_.reset();
+        last_ready_warning_.reset();
         reset_jump();
         reset_auto_jump();
         step_up_.reset();
@@ -368,15 +372,34 @@ private:
     bool update_state() {
         if (*state_ == static_cast<int>(State::kIdle)) {
             *state_ = static_cast<int>(State::kWaiting);
+            waiting_since_tick_ = *update_count_;
+            last_ready_warning_.reset();
             write_torque(wheel_leg::JointVector{});
         }
         if (*state_ == static_cast<int>(State::kWaiting)) {
-            if (!*control_ready_ || !valid_feedback()) {
+            const bool feedback_ok = valid_feedback();
+            if (!*control_ready_ || !feedback_ok) {
                 *recovery_yaw_active_ = false;
                 if (!*control_ready_)
                     support_observer_.cancel_probe();
+                if (!waiting_since_tick_)
+                    waiting_since_tick_ = *update_count_;
+                const bool waited_long =
+                    *update_count_ - *waiting_since_tick_ >= kReadyWarnDelayTicks;
+                if (waited_long
+                    && (!last_ready_warning_
+                        || *update_count_ - *last_ready_warning_ >= *update_rate_)) {
+                    node::warn(
+                        "Self-righting waiting for chassis readiness: ready={} blockers=0x{:X} "
+                        "feedback_ok={}",
+                        *control_ready_, ready_blockers_.ready() ? *ready_blockers_ : -1,
+                        feedback_ok);
+                    last_ready_warning_ = *update_count_;
+                }
                 return false;
             }
+            waiting_since_tick_.reset();
+            last_ready_warning_.reset();
             *recovery_yaw_active_ = true;
             if (!wheel_leg::recovery_yaw_aligned(*recovery_yaw_)) {
                 if (!last_yaw_warning_ || *update_count_ - *last_yaw_warning_ >= *update_rate_) {
@@ -779,6 +802,7 @@ private:
     InputInterface<Eigen::Vector3d> gravity_, gyro_, acceleration_;
     InputInterface<double> recovery_yaw_;
     InputInterface<bool> control_ready_;
+    InputInterface<int> ready_blockers_;
     InputInterface<bool> control_enable_;
     InputInterface<rmcs_description::BaseLink::DirectionVector> control_velocity_;
     InputInterface<double> control_height_;
@@ -835,6 +859,7 @@ private:
         wheel_leg::recovery_leg_geometry(), .005};
     bool recovery_started_ = false;
     std::optional<std::size_t> last_yaw_warning_;
+    std::optional<std::size_t> waiting_since_tick_, last_ready_warning_;
     double moving_jump_vx_max_ = wheel_leg::jump_policy::kMovingVxMax;
     double policy_yaw_limit_ = wheel_leg::jump_policy::kYawLimit;
     double jump_velocity_ = 0.;

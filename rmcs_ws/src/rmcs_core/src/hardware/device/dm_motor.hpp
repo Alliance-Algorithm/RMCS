@@ -75,8 +75,9 @@ public:
         initialized_ = false;
         state_ = State::kDisabled;
         arming_ = true;
-        error_cleared_ = fault_latched_ = false;
+        fault_latched_ = false;
         arming_deadline_.reset();
+        last_clear_attempt_.reset();
     }
 
     bool store_status(std::span<const std::byte> can_data) {
@@ -127,6 +128,8 @@ public:
     uint32_t send_id() const { return send_id_; }
     uint32_t master_id() const { return master_id_; }
     bool enabled() const { return state_ == State::kEnabled; }
+    bool fault_latched() const { return fault_latched_; }
+    int status() const { return *status_output_; }
     double angle() const { return *angle_output_; }
     double velocity() const { return *velocity_output_; }
     double torque() const { return *torque_output_; }
@@ -140,8 +143,16 @@ public:
         const double torque = control_torque();
         if (!std::isfinite(torque)) {
             arming_ = true;
-            error_cleared_ = fault_latched_ = false;
+            fault_latched_ = false;
             arming_deadline_.reset();
+            if (in_error_state()) {
+                if (!last_clear_attempt_ || now - *last_clear_attempt_ >= kClearErrorInterval) {
+                    last_clear_attempt_ = now;
+                    return generate_clear_error_command();
+                }
+            } else {
+                last_clear_attempt_.reset();
+            }
             return generate_disable_command();
         }
         if (fault_latched_)
@@ -155,6 +166,7 @@ public:
         if (!arming_deadline_) {
             arming_deadline_ = now + arming_timeout_;
             arming_sequence_ = received_sequence_.load(std::memory_order_acquire);
+            last_clear_attempt_.reset();
         }
         if (now >= *arming_deadline_) {
             fault_latched_ = true;
@@ -164,12 +176,10 @@ public:
             arming_ = false;
             return generate_torque_command(torque);
         }
-        if (state_ == State::kEnabled)
+        if (state_ == State::kEnabled || state_ == State::kDisabled)
             return generate_enable_command();
-        if (state_ == State::kDisabled)
-            return generate_enable_command();
-        if (!error_cleared_) {
-            error_cleared_ = true;
+        if (!last_clear_attempt_ || now - *last_clear_attempt_ >= kClearErrorInterval) {
+            last_clear_attempt_ = now;
             arming_sequence_ = received_sequence_.load(std::memory_order_acquire);
             return generate_clear_error_command();
         }
@@ -199,6 +209,11 @@ public:
 
 private:
     enum class State : uint8_t { kDisabled = 0x0, kEnabled = 0x1 };
+    static constexpr auto kClearErrorInterval = std::chrono::milliseconds{10};
+
+    bool in_error_state() const {
+        return initialized_ && state_ != State::kDisabled && state_ != State::kEnabled;
+    }
 
     static uint16_t float_to_uint(double value, double max, int bits) {
         const double limit = static_cast<double>((uint32_t{1} << bits) - 1);
@@ -226,12 +241,13 @@ private:
     std::uint64_t status_sequence_ = 0, arming_sequence_ = 0;
     std::chrono::milliseconds arming_timeout_{100};
     std::optional<Clock::time_point> arming_deadline_;
+    std::optional<Clock::time_point> last_clear_attempt_;
     uint32_t send_id_ = 1, master_id_ = 1;
     double position_max_ = std::numbers::pi, velocity_max_ = 45., torque_max_ = 54.,
            max_torque_ = 40.;
     double reverse_factor_ = 1., last_raw_angle_ = 0.;
     bool multi_turn_angle_ = false, initialized_ = false;
-    bool arming_ = true, error_cleared_ = false, fault_latched_ = false;
+    bool arming_ = true, fault_latched_ = false;
     State state_ = State::kDisabled;
 };
 
