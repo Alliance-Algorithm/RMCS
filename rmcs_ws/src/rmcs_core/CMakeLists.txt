@@ -16,10 +16,6 @@ ament_auto_find_build_dependencies()
 
 set(BUILD_STATIC_LIBRMCS ON CACHE BOOL "Build static librmcs SDK" FORCE)
 set(RMCS_LIBRMCS_SOURCE_DIR "" CACHE PATH "Local librmcs SDK source directory (overrides the release)")
-option(RMCS_ENABLE_ULTRA_ETHERCAT "Enable the Ultra EtherCAT transport in librmcs" ON)
-if(RMCS_ENABLE_ULTRA_ETHERCAT)
-    set(LIBRMCS_ENABLE_ETHERCAT ON)
-endif()
 
 if(RMCS_LIBRMCS_SOURCE_DIR)
     cmake_path(ABSOLUTE_PATH RMCS_LIBRMCS_SOURCE_DIR NORMALIZE)
@@ -36,11 +32,15 @@ else()
     include(FetchContent)
     FetchContent_Declare(
         librmcs
-        URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.4.0b0/librmcs-sdk-src-3.4.0-beta.0-debug.zip
-        URL_HASH SHA256=533364b7944806ae1aa3c7f54c52c78d610fb1226b7a1214938ed5f08b8c01e1
+        URL https://github.com/Alliance-Algorithm/librmcs/releases/download/v3.4.0b1/librmcs-sdk-src-3.4.0-beta.1-debug.zip
+        URL_HASH SHA256=ab7235461446c056d506a5668f5a45f5b173285c484b1cdad1bf147687a35536
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(librmcs)
+endif()
+
+if(TARGET librmcs_soem)
+    target_compile_options(librmcs_soem PRIVATE -w)
 endif()
 
 file(GLOB_RECURSE PROJECT_SOURCE CONFIGURE_DEPENDS

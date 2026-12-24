@@ -121,7 +121,8 @@ private:
                       .sensor_position_body_m = {0.02744, -0.0089, -0.124},
                       .angular_acceleration_filter_tau_s = 0.025,
                       .stationary_bias_window_s = 5.0,
-                      .gyro_bias_rad_per_sec = load_gyro_bias(wheel_leg),
+                      .gyro_bias_rad_per_sec =
+                          load_gyro_bias(wheel_leg, "chassis_imu_gyro_bias_rad_per_sec"),
                       .ekf_config =
                           {
                               .process_noise = 2.0e-4 * filter::ImuEkf::Mat3::Identity(),
@@ -398,17 +399,6 @@ private:
             return matches.front();
         }
 
-        static Eigen::Vector3d load_gyro_bias(rclcpp::Node& node) {
-            const auto bias = node.get_parameter_or<std::vector<double>>(
-                "chassis_imu_gyro_bias_rad_per_sec", {0.0, 0.0, 0.0});
-            if (bias.size() != 3 || !std::isfinite(bias[0]) || !std::isfinite(bias[1])
-                || !std::isfinite(bias[2])) {
-                throw std::invalid_argument{
-                    "chassis_imu_gyro_bias_rad_per_sec must be a 3-element finite vector"};
-            }
-            return {bias[0], bias[1], bias[2]};
-        }
-
         std::unique_ptr<librmcs::board::RmcsBoardUltra> create_board() {
             auto options = librmcs::board::AdvancedOptions{};
             options.dangerously_skip_version_checks = true;
@@ -664,7 +654,11 @@ private:
                   device::Bmi088Ekf::Config{
                       .body_to_sensor =
                           Eigen::AngleAxisd{std::numbers::pi / 2., Eigen::Vector3d::UnitZ()}
-                              .toRotationMatrix()}) {
+                              .toRotationMatrix(),
+                      .stationary_bias_window_s = 5.0,
+                      .gyro_bias_rad_per_sec =
+                          load_gyro_bias(wheel_leg, "gimbal_imu_gyro_bias_rad_per_sec"),
+                  }) {
             using namespace device;
 
             auto zero_point = int{0};
@@ -729,6 +723,10 @@ private:
                 imu_diagnostics_->update();
         }
 
+        void request_imu_motion_reset() {
+            reset_imu_motion_requested_.store(true, std::memory_order_release);
+        }
+
         void command_update(bool gimbal_requested) {
             using namespace device;
 
@@ -770,7 +768,13 @@ private:
             }
         }
 
+        void temperature_receive_callback(const View::ImuTemperature& data) override {
+            reset_imu_motion_if_requested();
+            bmi088_.push_temperature_sample(data.raw_register_value, data.timestamp_quarter_us);
+        }
+
         void accelerometer_receive_callback(const View::ImuAccelerometer& data) override {
+            reset_imu_motion_if_requested();
             const auto timestamp = board_clock_lifter_.advance_timebase(data.timestamp_quarter_us);
             bmi088_.push_accelerometer_sample(data.x, data.y, data.z, timestamp);
             if (imu_diagnostics_)
@@ -781,6 +785,7 @@ private:
         }
 
         void gyroscope_receive_callback(const View::ImuGyroscope& data) override {
+            reset_imu_motion_if_requested();
             monitor_.tick("Gimbal::Imu", "Gyr");
             const auto timestamp = board_clock_lifter_.lift_timestamp(data.timestamp_quarter_us);
             if (!timestamp.has_value()) {
@@ -816,12 +821,18 @@ private:
             monitor_.tick("Gimbal::CameraSync", "Active");
         }
 
+        void reset_imu_motion_if_requested() {
+            if (reset_imu_motion_requested_.exchange(false, std::memory_order_acq_rel))
+                bmi088_.reset_motion_history();
+        }
+
         OutputInterface<rmcs_description::Tf>& tf_;
 
         device::LkMotor gimbal_pitch_motor_;
         device::DjiMotor gimbal_left_friction_, gimbal_right_friction_;
 
         device::Bmi088Ekf bmi088_;
+        std::atomic<bool> reset_imu_motion_requested_{false};
         device::BoardClockLifter board_clock_lifter_;
         OutputInterface<double> gimbal_yaw_velocity_imu_, gimbal_pitch_velocity_imu_;
         EventOutputInterface<rmcs_msgs::ImuSnapshot> imu_snapshot_output_;
@@ -834,6 +845,16 @@ private:
         StatusMonitor monitor_{};
         std::unique_ptr<librmcs::board::RmcsBoardLite> board_;
     };
+
+    static Eigen::Vector3d load_gyro_bias(rclcpp::Node& node, const std::string& parameter_name) {
+        const auto bias = node.get_parameter_or<std::vector<double>>(parameter_name, {0.0, 0.0, 0.0});
+        if (bias.size() != 3 || !std::isfinite(bias[0]) || !std::isfinite(bias[1])
+            || !std::isfinite(bias[2])) {
+            throw std::invalid_argument{
+                std::format("{} must be a 3-element finite vector", parameter_name)};
+        }
+        return {bias[0], bias[1], bias[2]};
+    }
 
     struct CommandTransmitter : public rmcs_executor::Component {
         std::function<void()> fn;
@@ -869,8 +890,10 @@ private:
         const auto left = *gimbal_switch_left_;
         const auto right = *gimbal_switch_right_;
         const bool double_down = left == Switch::DOWN && right == Switch::DOWN;
-        if (double_down && !double_down_)
+        if (double_down && !double_down_) {
             chassis_board_->request_imu_motion_reset();
+            gimbal_board_->request_imu_motion_reset();
+        }
         double_down_ = double_down;
         // Gimbal-only configurations have no chassis enable source. Neither axis waits for
         // leg feedback or a finite torque command before sending its clear/run sequence.
