@@ -45,13 +45,16 @@ public:
               node::param_or("jump_max_apex", wheel_leg::jump_policy::kMaximumApex),
               node::param_or(
                   "jump_crouch_extra_seconds_per_m",
-                  wheel_leg::jump_policy::default_crouch_extra_seconds_per_m()))
+                  wheel_leg::jump_policy::default_crouch_extra_seconds_per_m()),
+              node::param_or(
+                  "jump_push_height_target",
+                  wheel_leg::jump_policy::default_push_height_target()))
         , auto_step_jump_(
               wheel_leg::AutoStepJump::Config{
                   .enabled = node::param_or("auto_jump_enabled", false),
                   .window_s = node::param_or("auto_jump_window_s", 3.0),
                   .delay_s = node::param_or("auto_jump_delay_s", 0.435),
-                  .distance_margin_m = node::param_or("auto_jump_distance_m", 0.165),
+                  .distance_margin_m = node::param_or("auto_jump_distance_m", 0.170),
                   .min_vx = node::param_or("auto_jump_min_vx", 1.15)})
         , step_up_(
               wheel_leg::StepUpController::Config{
@@ -92,7 +95,10 @@ public:
         jump_vx_rate_ = node::param_or("jump_vx_rate", 2.);
         jump_requests_enabled_ = node::param_or("jump_requests_enabled", true);
         jump_exit_on_landing_ = node::param_or("jump_exit_on_landing", false);
-        jump_landing_settle_s_ = node::param_or("jump_landing_settle_s", 0.18);
+        jump_landing_settle_s_ = node::param_or("jump_landing_settle_s", 0.08);
+        jump_overtravel_ = node::param_or("jump_overtravel", wheel_leg::jump_policy::kOvertravel);
+        if (!std::isfinite(jump_overtravel_) || jump_overtravel_ < 0. || jump_overtravel_ > 0.35)
+            throw std::invalid_argument("Jump target overtravel must be within [0, 0.35] rad");
         if (!std::isfinite(jump_landing_settle_s_) || jump_landing_settle_s_ < 0.)
             throw std::invalid_argument("Jump landing settle time must be finite and non-negative");
         if (!std::isfinite(jump_vx_rate_) || jump_vx_rate_ <= 0.)
@@ -124,6 +130,7 @@ public:
         register_input("/chassis/tof/front_distance/distance", front_tof_distance_, false);
         register_input(
             "/chassis/tof/front_distance/feedback_steady_ns", front_tof_steady_ns_, false);
+        register_input("/chassis/tof/chassis_height/distance", chassis_height_tof_, false);
         register_input("/predefined/update_count", update_count_);
         register_input("/predefined/update_rate", update_rate_);
         register_input("/predefined/timestamp", timestamp_);
@@ -460,6 +467,9 @@ private:
                                       : std::numeric_limits<double>::quiet_NaN();
         const std::uint64_t tof_stamp =
             front_tof_steady_ns_.ready() ? *front_tof_steady_ns_ : std::uint64_t{0};
+        const double chassis_height_tof = chassis_height_tof_.ready()
+                                            ? *chassis_height_tof_
+                                            : std::numeric_limits<double>::quiet_NaN();
         const double wheel_vx =
             wheel_leg::AutoStepJump::wheel_forward_speed((*velocity_)[4], (*velocity_)[5]);
         const bool spinning = rmcs_msgs::is_spining(*control_mode_);
@@ -482,7 +492,8 @@ private:
         const bool fire = auto_step_jump_.update(
             time, tof_distance, tof_stamp, wheel_vx, control_velocity_->vector.x(),
             control_velocity_->vector.y(), control_velocity_->vector.z(), *policy_height_,
-            gravity_->z(), gyro_->norm(), spinning, jump_.active(), step_up_.active());
+            gravity_->z(), gyro_->norm(), spinning, jump_.active(), step_up_.active(),
+            chassis_height_tof);
         publish_auto_jump_diagnostics();
         if (fire && running_for_jump && have_target_ && *policy_valid_ && *healthy_) {
             ++*auto_jump_trigger_count_;
@@ -527,9 +538,9 @@ private:
                 if (acc_ok && jump_accel_norm_ < 4.5) {
                     jump_landing_settle_acc_s_ = 0.;
                 } else {
-                    const bool settled = (!acc_ok || std::abs(jump_accel_norm_ - 9.81) < 4.5)
+                    const bool settled = (!acc_ok || jump_accel_norm_ >= 6.5)
                                       && -gravity_->z() > std::cos(25. * std::numbers::pi / 180.)
-                                      && std::abs(gyro_->y()) < 1.8;
+                                      && std::abs(gyro_->y()) < 2.5;
                     const bool landing_eligible = (jump_airborne_seen_ && jump_touchdown_seen_)
                                                || phase == wheel_leg::JumpCommand::Phase::kRecover;
                     if (settled && landing_eligible)
@@ -544,8 +555,12 @@ private:
             }
         }
         if (was_active && !jump_.active()) {
-            // Sync command handoff immediately and clear stale step-up arming on jump exit.
+            // Match RL post-jump handover by stepping directly to target height on jump exit.
             reset_jump();
+            if (std::isfinite(*control_height_))
+                *policy_height_ = std::clamp(
+                    *control_height_, wheel_leg::jump_policy::kHeightMin,
+                    wheel_leg::jump_policy::kHeightMax);
             step_up_.reset();
             last_command_tick_.reset();
         }
@@ -655,10 +670,9 @@ private:
             Eigen::Map<const wheel_leg::JointReferenceRecoveryVector6>{position_->data()},
             Eigen::Map<const wheel_leg::JointReferenceRecoveryVector6>{velocity_->data()},
             *gravity_, *gyro_, *acceleration_,
-            recovery_started_ ? recovery_.command().phase
-            : recovery_start_rear_plant_
-                ? wheel_leg::JointReferenceRecoveryPhase::kPlant
-                : wheel_leg::JointReferenceRecoveryPhase::kSelect);
+            recovery_started_            ? recovery_.command().phase
+            : recovery_start_rear_plant_ ? wheel_leg::JointReferenceRecoveryPhase::kPlant
+                                         : wheel_leg::JointReferenceRecoveryPhase::kSelect);
         if (!feedback.q.allFinite()) {
             fail("invalid recovery geometry or feedback");
             return;
@@ -782,7 +796,7 @@ private:
         auto target = accepted_target_;
         auto legs = wheel_leg::paired_targets(
             {target[0], target[1], target[2], target[3]}, {q[0], q[1], q[2], q[3]},
-            wheel_leg::jump_target_bounds(jump_.active()));
+            wheel_leg::jump_target_bounds(jump_.active(), jump_overtravel_));
         std::copy(legs.begin(), legs.end(), target.begin());
         const double t_now = now();
         const double dt_pd = last_pd_time_ ? std::clamp(t_now - *last_pd_time_, 0., 0.05) : 0.;
@@ -821,6 +835,7 @@ private:
         remote_jump_request_count_, update_count_;
     InputInterface<double> front_tof_distance_;
     InputInterface<std::uint64_t> front_tof_steady_ns_;
+    InputInterface<double> chassis_height_tof_;
     InputInterface<std::chrono::steady_clock::time_point> timestamp_;
     InputInterface<bool> policy_valid_, healthy_;
     InputInterface<double> policy_rate_, update_rate_;
@@ -875,11 +890,12 @@ private:
     double policy_yaw_limit_ = wheel_leg::jump_policy::kYawLimit;
     double jump_velocity_ = 0.;
     double jump_vx_rate_ = 2.;
+    double jump_overtravel_ = wheel_leg::jump_policy::kOvertravel;
     bool jump_exit_on_landing_ = false;
     bool jump_airborne_seen_ = false;
     bool jump_touchdown_seen_ = false;
     double jump_accel_norm_ = 9.81;
-    double jump_landing_settle_s_ = 0.18;
+    double jump_landing_settle_s_ = 0.08;
     double jump_landing_settle_acc_s_ = 0.;
     std::optional<double> last_jump_update_time_;
 };

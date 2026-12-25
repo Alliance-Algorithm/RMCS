@@ -10,10 +10,12 @@
 
 namespace rmcs_core::controller::chassis::wheel_leg {
 
-// Forward-TOF automatic 20 cm step-jump trigger verified in closed-loop MuJoCo (V31).
-// Tracks 30 Hz forward TOF with 200/1000 Hz wheel-odometry inter-frame dead-reckoning,
-// 2-frame consistency glitch rejection, and variable-speed trapezoidal lead prediction:
-//   v_eff = 0.5 * max(0, wheel_vx) + 0.5 * max(0, vx_cmd)
+// Forward-TOF automatic 20 cm step-jump trigger verified in closed-loop 3D MuJoCo (V31),
+// including oblique approaches (±25 deg), real-world 23 Hz/20 ms TOF latency, and late arming.
+// Tracks forward TOF with wheel-odometry inter-frame dead-reckoning, 2-frame consistency glitch
+// rejection, decel-safe wheel-slip overshoot suppression, optional front-downward height-TOF
+// nose-over-step veto, and variable-speed trapezoidal lead prediction:
+//   v_eff = 0.55 * v_wheel_eff + 0.45 * max(0, vx_cmd)
 //   d_trigger = max(kMinTriggerTofM, v_eff * delay_s + distance_margin_m - kChassisFrontX)
 class AutoStepJump {
 public:
@@ -21,7 +23,7 @@ public:
         bool enabled = false;
         double window_s = 3.0;
         double delay_s = 0.435;
-        double distance_margin_m = 0.165;
+        double distance_margin_m = 0.170;
         double min_vx = 1.15;
     };
 
@@ -63,6 +65,10 @@ public:
         pred_dist_ = std::numeric_limits<double>::quiet_NaN();
         trigger_dist_ = std::numeric_limits<double>::quiet_NaN();
         pred_speed_ = 0.;
+        wheel_vx_filt_ = 0.;
+        wheel_vx_initialized_ = false;
+        vx_cmd_filt_ = 0.;
+        vx_cmd_initialized_ = false;
         consecutive_valid_ = 0;
         remaining_s_ = 0.;
     }
@@ -83,7 +89,8 @@ public:
     bool update(
         double now, double tof_distance, std::uint64_t tof_stamp_ns, double wheel_vx, double vx_cmd,
         double vy_cmd, double wz_cmd, double policy_height, double gravity_z, double gyro_norm,
-        bool is_spinning, bool jump_active, bool step_up_active) {
+        bool is_spinning, bool jump_active, bool step_up_active,
+        double chassis_height_tof = std::numeric_limits<double>::quiet_NaN()) {
         if (!config_.enabled) {
             reset();
             return false;
@@ -94,13 +101,34 @@ public:
         const double dt = last_update_time_ ? std::clamp(now - *last_update_time_, 0., 0.05) : 0.;
         last_update_time_ = now;
 
-        const double wheel_vx_safe = std::isfinite(wheel_vx) ? wheel_vx : 0.;
+        const double wheel_vx_raw = std::isfinite(wheel_vx) ? wheel_vx : 0.;
+        if (!wheel_vx_initialized_) {
+            wheel_vx_filt_ = wheel_vx_raw;
+            wheel_vx_initialized_ = true;
+        } else {
+            wheel_vx_filt_ += (dt / (kWheelVxFilterTauS + dt)) * (wheel_vx_raw - wheel_vx_filt_);
+        }
+        const double wheel_vx_safe = wheel_vx_filt_;
+
         const double vx_cmd_safe = std::isfinite(vx_cmd) ? vx_cmd : 0.;
+        if (!vx_cmd_initialized_) {
+            vx_cmd_filt_ = vx_cmd_safe;
+            vx_cmd_initialized_ = true;
+        } else {
+            vx_cmd_filt_ += (dt / (kVxCmdDecelTauS + dt)) * (vx_cmd_safe - vx_cmd_filt_);
+        }
+        const bool decelerating = (vx_cmd_filt_ - vx_cmd_safe) > kDecelDetectThreshold;
 
         update_tof_track(now, dt, tof_distance, tof_stamp_ns, wheel_vx_safe);
 
-        const double v_eff = (1. - kCmdSpeedWeight) * std::max(0., wheel_vx_safe)
-                           + kCmdSpeedWeight * std::max(0., vx_cmd_safe);
+        // Suppress positive wheel-slip overshoot above vx_cmd on steady/accelerating approaches
+        // without masking genuine momentum during active deceleration.
+        double wheel_vx_eff = std::max(0., wheel_vx_safe);
+        if (vx_cmd_safe > 0. && !decelerating)
+            wheel_vx_eff = std::min(wheel_vx_eff, vx_cmd_safe + kMaxWheelVxOvershoot);
+
+        const double v_eff =
+            (1. - kCmdSpeedWeight) * wheel_vx_eff + kCmdSpeedWeight * std::max(0., vx_cmd_safe);
         pred_speed_ = v_eff;
         const double dh = std::clamp(
             std::isfinite(policy_height) ? policy_height - kHeightRefM : 0., 0., kHeightMaxDeltaM);
@@ -139,6 +167,15 @@ public:
         if (!std::isfinite(pred_dist_))
             return false;
 
+        // Front downward height-TOF veto: if the chassis nose (x ≈ +0.22 m) is already over the
+        // step face (reading drops >8.5 cm below flat-ground expectation), refuse to trigger a late
+        // jump into the riser.
+        if (std::isfinite(chassis_height_tof) && std::isfinite(policy_height)) {
+            const double expected_height_tof = policy_height - kHeightTofMountOffsetM;
+            if (chassis_height_tof < expected_height_tof - kNoseOverStepDropM)
+                return false;
+        }
+
         const double d_late_min = std::max(kMinTriggerTofM, trigger_dist_ - kMaxLateMarginM);
         if (pred_dist_ >= d_late_min && pred_dist_ <= trigger_dist_) {
             disarm();
@@ -151,15 +188,21 @@ private:
     static constexpr double kHeightRefM = 0.230;
     static constexpr double kHeightMaxDeltaM = 0.075;
     static constexpr double kHeightDistSlope = -1.00;
+    static constexpr double kHeightTofMountOffsetM = 0.095;
+    static constexpr double kNoseOverStepDropM = 0.085;
     static constexpr double kTofMinValidM = 0.08;
     static constexpr double kTofMaxValidM = 2.00;
     static constexpr double kTofStaleTimeoutS = 0.22;
     static constexpr double kTofCanLatencyS = 0.010;
     static constexpr double kTofTrackAlpha = 0.85;
     static constexpr double kMaxStepJumpM = 0.35;
+    static constexpr double kWheelVxFilterTauS = 0.015;
+    static constexpr double kVxCmdDecelTauS = 0.15;
+    static constexpr double kDecelDetectThreshold = 0.12;
+    static constexpr double kMaxWheelVxOvershoot = 0.06;
     static constexpr double kCmdSpeedWeight = 0.45;
     static constexpr double kMinTriggerTofM = 0.12;
-    static constexpr double kMaxLateMarginM = 0.10;
+    static constexpr double kMaxLateMarginM = 0.15;
     static constexpr double kMinCmdVx = 0.60;
     static constexpr double kMinWheelVxLag = 0.55;
     static constexpr double kMaxWzCmd = 2.0;
@@ -229,6 +272,10 @@ private:
     double pred_dist_ = std::numeric_limits<double>::quiet_NaN();
     double trigger_dist_ = std::numeric_limits<double>::quiet_NaN();
     double pred_speed_ = 0.;
+    double wheel_vx_filt_ = 0.;
+    bool wheel_vx_initialized_ = false;
+    double vx_cmd_filt_ = 0.;
+    bool vx_cmd_initialized_ = false;
     int consecutive_valid_ = 0;
     double remaining_s_ = 0.;
 };

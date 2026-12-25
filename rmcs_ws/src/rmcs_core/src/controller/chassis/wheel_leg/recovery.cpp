@@ -2,7 +2,6 @@
 
 #include "control_data/body_geometry.hpp"
 #include "control_data/recovery_geometry.hpp"
-#include "jump.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +21,37 @@ constexpr float radians(double degrees) {
 }
 float wrapped(float value) { return std::atan2(std::sin(value), std::cos(value)); }
 bool positive_finite(double value) { return std::isfinite(value) && value > 0.0; }
+
+// Intent-gated inward gas-spring assist used only during scripted self-righting leg folding.
+std::array<double, 4> inward_spring_assist(
+    const std::array<double, 4>& q, const std::array<double, 4>& target,
+    const std::array<double, 4>& pd) {
+    constexpr double kAssistGain = 0.75;
+    constexpr double kAssistCap = 16.0;
+    constexpr double kErrorOn = 0.02;
+    constexpr double kErrorFull = 0.10;
+    constexpr double kInwardPdFull = 2.0;
+    const auto smooth_ramp = [](double value) {
+        const double x = std::clamp(value, 0., 1.);
+        return x * x * (3. - 2. * x);
+    };
+
+    const auto holding = recovery_v202::compensation(q);
+    std::array<double, 4> torque{};
+    for (int side = 0; side < 2; ++side) {
+        const int hip = 2 * side, knee = hip + 1;
+        const double sign = side == 0 ? 1. : -1.;
+        const double error = sign * ((q[knee] - q[hip]) - (target[knee] - target[hip]));
+        const double inward_pd = -.5 * sign * (pd[knee] - pd[hip]);
+        const double gate = smooth_ramp((error - kErrorOn) / (kErrorFull - kErrorOn))
+                          * smooth_ramp(inward_pd / kInwardPdFull);
+        const double inward = std::max(0., -.5 * sign * (holding[knee] - holding[hip]));
+        const double magnitude = std::min(inward * kAssistGain, kAssistCap) * gate;
+        torque[hip] = sign * magnitude;
+        torque[knee] = -sign * magnitude;
+    }
+    return torque;
+}
 } // namespace
 
 JointReferenceRecoveryConfig make_recovery_config() {
@@ -51,16 +81,16 @@ JointReferenceRecoveryConfig
     config.blend_seconds = 0.;
     config.dynamic_takeover = true;
     config.synchronized_overturn = true;
-    config.overturn_stall_seconds = 1.5;
+    config.overturn_stall_seconds = 2.6;
     config.release_motion_on_takeover = true;
     config.dynamic_capture_height_min = .20;
     config.dynamic_capture_height_max = .34;
-    config.prepare_speed_rad_s = 3.5;
-    config.insert_speed_rad_s = 1.4;
-    config.push_speed_rad_s = 2.4;
-    config.orbit_speed_rad_s = 3.5;
-    config.capture_speed_rad_s = 3.5;
-    config.side_speed_rad_s = 3.5;
+    config.prepare_speed_rad_s = 2.0;
+    config.insert_speed_rad_s = 1.5;
+    config.push_speed_rad_s = 2.0;
+    config.orbit_speed_rad_s = 2.0;
+    config.capture_speed_rad_s = 2.2;
+    config.side_speed_rad_s = 2.0;
     config.pitch_kp_nm_rad = 10.0;
     config.pitch_kd_nm_s_rad = 2.4;
     // Near-zero wheel damping avoids destabilizing the saturated vel_bias region.
@@ -306,10 +336,11 @@ JointReferenceRecoveryController::Vector4f
     Vector4f anchor = shape_at_heading_(config_.insertion_fold.cast<float>(), reference);
     const Vector4f axes = config_.root_axis_signs.cast<float>();
     for (int hip : {0, 2}) {
-        // phys_heading < -0.70 rad means wheels are stretched forward (+X) of the hip.
-        // Tucking slightly toward vertical (+axes[hip]) avoids wedging the thigh on the floor.
-        const float phys_heading = reference.segment<2>(hip).mean() * axes[hip];
-        if (phys_heading < -0.70f)
+        // phys_heading in (-2.0, -0.70) rad means wheels are stretched forward (+X) on the floor.
+        // Tucking slightly toward vertical (+axes[hip]) avoids wedging the thigh on the floor;
+        // legs pointing overhead (< -2.0 rad) fold straight in place without jamming forward.
+        const float phys_heading = wrapped(reference.segment<2>(hip).mean() * axes[hip]);
+        if (phys_heading < -0.70f && phys_heading > -2.0f)
             anchor.segment<2>(hip).array() += 0.60f * axes[hip];
     }
     return anchor;
@@ -353,6 +384,16 @@ void JointReferenceRecoveryController::start_upright_(bool grounded) {
     orbit_angle_ = 0.0f;
     unsupported_ticks_ = 0;
     durations_.unsupported = 0.0;
+    // Start folding/capturing from current measured leg angles to avoid a target jump
+    // and ground slam right after overturning exits ORBIT.
+    targets_.head<4>() = continuous_q_.head<4>();
+    if (grounded) {
+        const Vector4f axes = config_.root_axis_signs.cast<float>();
+        const float lh = wrapped(continuous_q_.head<2>().mean() * axes[0]);
+        const float rh = wrapped(continuous_q_.segment<2>(2).mean() * axes[2]);
+        both_legs_rear_ = lh > kVerticalHeadingLimit && rh > kVerticalHeadingLimit;
+        both_legs_front_ = lh < -kVerticalHeadingLimit && rh < -kVerticalHeadingLimit;
+    }
     fold_anchor_ = fold_anchor_for_(continuous_q_.head<4>());
     enter_(grounded ? JointReferenceRecoveryPhase::kFold : JointReferenceRecoveryPhase::kCapture);
 }
@@ -475,8 +516,28 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
         overturning_ = true;
         script_budget_seconds_ = 12.0;
     }
+    if (enabled_ && config_.synchronized_overturn && !overturning_
+        && reroute_count_ < config_.max_reroutes
+        && (phase_ == JointReferenceRecoveryPhase::kFold
+            || phase_ == JointReferenceRecoveryPhase::kPlant
+            || phase_ == JointReferenceRecoveryPhase::kThrust)
+        && tilt > radians(85.0)) {
+        // A precariously tilted start that tips onto its side/roof mid-fold or mid-plant
+        // must transition cleanly into synchronized overturning instead of timing out upside down.
+        ++reroute_count_;
+        overturning_ = true;
+        push_off_required_ = false;
+        grounded_start_ = false;
+        script_budget_seconds_ = 12.0;
+        route_ = JointReferenceRecoveryRoute::kOrbitPositive;
+        targets_.head<4>() = continuous_q_.head<4>();
+        const StepContext overturn_step{
+            phase_, route_, gravity, gyro, dq, height, tilt, pitch,
+            static_cast<float>(dt), phase_elapsed_(), durations_.phase, false};
+        start_synchronization_(overturn_step);
+    }
     if (enabled_ && overturning_ && phase_ != JointReferenceRecoveryPhase::kSelect
-        && phase_ != JointReferenceRecoveryPhase::kFailed && tilt < radians(30.0)) {
+        && phase_ != JointReferenceRecoveryPhase::kFailed && tilt < radians(35.0)) {
         overturning_ = false;
         start_upright_(
             !feedback.support
@@ -549,15 +610,23 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
         selected = JointReferenceRecoveryRoute::kUpright;
     if (phase_ == JointReferenceRecoveryPhase::kSelect) {
         route_ = selected;
-        push_off_required_ = config_.dynamic_takeover && tilt < radians(25.0)
+        const Vector4f axes = config_.root_axis_signs.cast<float>();
+        const float lh = wrapped(continuous_q_.head<2>().mean() * axes[0]);
+        const float rh = wrapped(continuous_q_.segment<2>(2).mean() * axes[2]);
+        const float init_leg_split = std::abs(wrapped(lh - rh));
+        const bool legs_under_body = std::abs(lh) < kVerticalHeadingLimit
+                                  && std::abs(rh) < kVerticalHeadingLimit
+                                  && init_leg_split < 0.35f;
+        // Any non-overturned start (< 70 deg) that is grounded, unsupported, or has split/swept
+        // legs must fold in place first before inserting under the body and thrusting up.
+        push_off_required_ = config_.dynamic_takeover && tilt < radians(70.0)
                           && (route_ == JointReferenceRecoveryRoute::kUpright
                               || route_ == JointReferenceRecoveryRoute::kPlant)
-                          && height < body_geometry::support_depth(gravity) + kPushOffClearance;
+                          && (!feedback.support
+                              || height < body_geometry::support_depth(gravity) + kPushOffClearance
+                              || !legs_under_body);
         grounded_start_ = push_off_required_;
         if (push_off_required_) {
-            const Vector4f axes = config_.root_axis_signs.cast<float>();
-            const float lh = wrapped(continuous_q_.head<2>().mean() * axes[0]);
-            const float rh = wrapped(continuous_q_.segment<2>(2).mean() * axes[2]);
             both_legs_rear_ = lh > kVerticalHeadingLimit && rh > kVerticalHeadingLimit;
             both_legs_front_ = lh < -kVerticalHeadingLimit && rh < -kVerticalHeadingLimit;
             fold_anchor_ = fold_anchor_for_(continuous_q_.head<4>());
@@ -646,10 +715,15 @@ void JointReferenceRecoveryController::update_overturn_(const StepContext& step,
         synchronized_goal_, static_cast<float>(config_.prepare_speed_rad_s),
         Winding::kCoupledNearest};
     if (!synchronizing) {
-        orbit_angle_ += static_cast<float>(config_.orbit_speed_rad_s) * step.dt;
+        // Decelerate the overturning sweep as the body approaches upright so extended legs
+        // do not vault or slam the chassis into the floor as it rolls onto its belly.
+        const float tilt_scale =
+            std::clamp((step.tilt - radians(35.0)) / radians(35.0), 0.35f, 1.0f);
+        const float eff_orbit_speed = static_cast<float>(config_.orbit_speed_rad_s) * tilt_scale;
+        orbit_angle_ += eff_orbit_speed * step.dt;
         goal = {
             orbit_start_ + rotation_direction_ * orbit_angle_ * axes.cwiseInverse(),
-            static_cast<float>(config_.orbit_speed_rad_s), Winding::kContinuous};
+            eff_orbit_speed, Winding::kContinuous};
     }
     const auto reference = advance_reference_(step, goal);
     const Vector4f physical = continuous_q_.head<4>().cwiseProduct(axes);
@@ -730,9 +804,9 @@ JointReferenceRecoveryController::JointGoal
             // IMU revolution from the overturning stroke must not add a new turn.
             goal = insert_anchor_ - pitch * axes.cwiseInverse();
         } else if (std::abs(gravity.y()) < 0.5f) {
-            const float sign = pitch > 0.0f ? 1.0f : pitch < 0.0f ? -1.0f : 0.0f;
+            const float smooth_sign = std::tanh(pitch / 0.15f);
             const float offset = std::clamp(
-                -pitch - static_cast<float>(config_.plant_angle_rad) * sign, -2.2f, 2.2f);
+                -pitch - static_cast<float>(config_.plant_angle_rad) * smooth_sign, -2.2f, 2.2f);
             goal += offset * axes.cwiseInverse();
         }
     }
@@ -753,14 +827,15 @@ JointReferenceRecoveryController::JointGoal
     }
     float speed = static_cast<float>(config_.prepare_speed_rad_s);
     if (planting && push_off_required_) {
-        // Brake over the last 100 mm of wheel-plane approach. A fast
-        // suspended stroke must not hit the floor at its free-space speed.
-        const float approach = std::clamp(
+        // Brake over the last 100 mm of wheel-plane approach once the legs are actually
+        // near the insertion goal, so a leg still high in free air does not time out.
+        const float goal_dist = (goal - targets_.head<4>()).cwiseAbs().maxCoeff();
+        const float height_approach = std::clamp(
             (body_geometry::support_depth(step.gravity) - step.height) / 0.10f, 0.0f, 1.0f);
+        const float angle_approach = std::clamp((goal_dist - 0.20f) / 0.35f, 0.0f, 1.0f);
+        const float approach = std::max(height_approach, angle_approach);
         const float insertion_speed = static_cast<float>(config_.insert_speed_rad_s);
-        speed = std::lerp(
-            std::min(insertion_speed, static_cast<float>(config_.push_speed_rad_s)),
-            insertion_speed, approach);
+        speed = std::lerp(0.5f * insertion_speed, insertion_speed, approach);
     }
     if (preparing || thrusting)
         speed = static_cast<float>(config_.push_speed_rad_s);
@@ -851,7 +926,7 @@ void JointReferenceRecoveryController::update_transitions_(
         phase_reached_(step, 0.25) && dq.head<4>().cwiseAbs().maxCoeff() < 0.60f;
     const bool fold_ready =
         !config_.dynamic_takeover || (folded_() && measured_error < 0.42f) || fold_stalled
-        || phase_reached_(step, 0.85);
+        || phase_reached_(step, 1.10);
     if (!plant_capture && !upright_squat_escape && folding && remaining < 0.04f && fold_ready
         && phase_reached_(step, fold_min_seconds)) {
         if (route_ == JointReferenceRecoveryRoute::kOrbitPositive
@@ -895,7 +970,7 @@ void JointReferenceRecoveryController::update_transitions_(
             enter_(JointReferenceRecoveryPhase::kPrepare);
     }
     if (!plant_capture && !upright_squat_escape && planting && !planted
-        && phase_reached_(step, 2.5)) {
+        && phase_reached_(step, 3.5)) {
         fail_(3);
         return;
     }
@@ -953,9 +1028,13 @@ void JointReferenceRecoveryController::update_transitions_(
     const bool capture_escape =
         config_.dynamic_takeover && (capturing || preparing) && phase_reached_(step, 0.25)
         && feedback.support && height > 0.25f && tilt < radians(12.0) && gyro.norm() < 3.0f
-        && dq.tail<2>().cwiseAbs().maxCoeff() < 25.0f;
+        && leg_split < 0.30f && dq.tail<2>().cwiseAbs().maxCoeff() < 25.0f;
+    const bool handover_phase_allowed =
+        phase_ < JointReferenceRecoveryPhase::kBlend
+        && phase_ != JointReferenceRecoveryPhase::kFold
+        && !(push_off_required_ && phase_ == JointReferenceRecoveryPhase::kPlant);
     const bool captured_for_rl =
-        !plant_capture && enabled_ && phase_ < JointReferenceRecoveryPhase::kBlend
+        !plant_capture && enabled_ && handover_phase_allowed && leg_split < 0.30f
         && reached_(age_ticks_, durations_.age, 0.06) && config_.dynamic_takeover
         && ((feedback.rl_capture_ready && feedback.support) || capture_escape);
     if (captured_for_rl
@@ -1058,10 +1137,9 @@ JointReferenceRecoveryVector6 JointReferenceRecoveryController::torques(
     script.head<4>() = config_.leg_kp.cast<float>().cwiseProduct(targets_.head<4>() - q.head<4>())
                      - config_.leg_kd.cast<float>().cwiseProduct(dq.head<4>());
     if (phase_ < JointReferenceRecoveryPhase::kBlend) {
-        const auto extra = tuck_torque(
-            {q[0], q[1], q[2], q[3]},
-            {targets_[0], targets_[1], targets_[2], targets_[3]},
-            {script[0], script[1], script[2], script[3]}, true);
+        const auto extra = inward_spring_assist(
+            {q[0], q[1], q[2], q[3]}, {targets_[0], targets_[1], targets_[2], targets_[3]},
+            {script[0], script[1], script[2], script[3]});
         for (int i = 0; i < 4; ++i)
             script[i] += static_cast<float>(extra[i]);
     }
