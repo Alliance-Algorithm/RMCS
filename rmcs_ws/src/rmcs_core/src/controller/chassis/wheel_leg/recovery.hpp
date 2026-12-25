@@ -262,6 +262,7 @@ private:
     Vector4f side_direction_ = Vector4f::Zero();
     Vector4f side_fold_ = Vector4f::Zero();
     Vector4f synchronized_goal_ = Vector4f::Zero();
+    Vector4f spring_assist_ = Vector4f::Zero();
     float rotation_direction_ = 1.0f;
     float progress_tilt_ = 0.0f;
     double progress_seconds_ = 0.0;

@@ -22,15 +22,14 @@ constexpr float radians(double degrees) {
 float wrapped(float value) { return std::atan2(std::sin(value), std::cos(value)); }
 bool positive_finite(double value) { return std::isfinite(value) && value > 0.0; }
 
-// Intent-gated inward gas-spring assist used only during scripted self-righting leg folding.
-std::array<double, 4> inward_spring_assist(
-    const std::array<double, 4>& q, const std::array<double, 4>& target,
-    const std::array<double, 4>& pd) {
+// Pure geometry-gated inward gas-spring feedforward used only during scripted self-righting.
+// Avoids velocity-dependent PD gating that can excite ~30 Hz limit cycles in PLANT.
+std::array<double, 4>
+    inward_spring_assist(const std::array<double, 4>& q, const std::array<double, 4>& target) {
     constexpr double kAssistGain = 0.75;
     constexpr double kAssistCap = 16.0;
-    constexpr double kErrorOn = 0.02;
-    constexpr double kErrorFull = 0.10;
-    constexpr double kInwardPdFull = 2.0;
+    constexpr double kErrorOn = -0.04;
+    constexpr double kErrorFull = 0.24;
     const auto smooth_ramp = [](double value) {
         const double x = std::clamp(value, 0., 1.);
         return x * x * (3. - 2. * x);
@@ -42,9 +41,7 @@ std::array<double, 4> inward_spring_assist(
         const int hip = 2 * side, knee = hip + 1;
         const double sign = side == 0 ? 1. : -1.;
         const double error = sign * ((q[knee] - q[hip]) - (target[knee] - target[hip]));
-        const double inward_pd = -.5 * sign * (pd[knee] - pd[hip]);
-        const double gate = smooth_ramp((error - kErrorOn) / (kErrorFull - kErrorOn))
-                          * smooth_ramp(inward_pd / kInwardPdFull);
+        const double gate = smooth_ramp((error - kErrorOn) / (kErrorFull - kErrorOn));
         const double inward = std::max(0., -.5 * sign * (holding[knee] - holding[hip]));
         const double magnitude = std::min(inward * kAssistGain, kAssistCap) * gate;
         torque[hip] = sign * magnitude;
@@ -259,6 +256,7 @@ void JointReferenceRecoveryController::reset_fsm_(const Vector6f& q, bool active
     side_direction_.setZero();
     side_fold_.setZero();
     synchronized_goal_.setZero();
+    spring_assist_.setZero();
     rotation_direction_ = 1.0f;
     progress_tilt_ = 0.0f;
     progress_seconds_ = 0.0;
@@ -559,6 +557,7 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
             tilt < radians(15.0) && height > 0.20f};
         update_overturn_(step, dt);
         update_wheels_(step, feedback.support);
+        spring_assist_.setZero();
         ++elapsed_ticks_;
         publish_();
         return command_;
@@ -672,6 +671,19 @@ const JointReferenceRecoveryCommand& JointReferenceRecoveryController::update(
     const auto reference = advance_reference_(step, goal);
     update_transitions_(step, reference, feedback, dt);
     update_wheels_(step, feedback.support);
+    if (enabled_ && phase_ < JointReferenceRecoveryPhase::kBlend
+        && phase_ != JointReferenceRecoveryPhase::kOrbit
+        && phase_ != JointReferenceRecoveryPhase::kSide) {
+        constexpr float kSpringAssistTau = 0.020f;
+        const auto raw = inward_spring_assist(
+            {continuous_q_[0], continuous_q_[1], continuous_q_[2], continuous_q_[3]},
+            {targets_[0], targets_[1], targets_[2], targets_[3]});
+        const float alpha = static_cast<float>(dt) / (kSpringAssistTau + static_cast<float>(dt));
+        for (int i = 0; i < 4; ++i)
+            spring_assist_[i] += alpha * (static_cast<float>(raw[i]) - spring_assist_[i]);
+    } else {
+        spring_assist_.setZero();
+    }
     ++elapsed_ticks_;
     publish_();
     return command_;
@@ -1136,13 +1148,8 @@ JointReferenceRecoveryVector6 JointReferenceRecoveryController::torques(
     Vector6f script;
     script.head<4>() = config_.leg_kp.cast<float>().cwiseProduct(targets_.head<4>() - q.head<4>())
                      - config_.leg_kd.cast<float>().cwiseProduct(dq.head<4>());
-    if (phase_ < JointReferenceRecoveryPhase::kBlend) {
-        const auto extra = inward_spring_assist(
-            {q[0], q[1], q[2], q[3]}, {targets_[0], targets_[1], targets_[2], targets_[3]},
-            {script[0], script[1], script[2], script[3]});
-        for (int i = 0; i < 4; ++i)
-            script[i] += static_cast<float>(extra[i]);
-    }
+    if (phase_ < JointReferenceRecoveryPhase::kBlend)
+        script.head<4>() += spring_assist_;
     // Reduce passive damping gain in PLANT for rear-leg starts (avoids 30 Hz chatter while keeping
     // front-leg starts damped at 0.6 so wheels do not freewheel forward before THRUST),
     // and ramp wheel gain over the first 50 ms of THRUST to soften the torque step.
