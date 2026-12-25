@@ -171,21 +171,23 @@ private:
     void gimbal_calibrate_subscription_callback(std_msgs::msg::Int32::UniquePtr) {
         RCLCPP_INFO(
             get_logger(), ".joint_1=%f,.joint_2=%f,.joint_3=%f,.joint_4=%f,.joint_5=%f,.joint_6=%f",
-            armboard_.joint[0].angle(), encoderboard_.joint2_encoder.get_angle(),
+            armboard_.joint[0].angle(), encoderboard_.joint2_encoder.angle(),
             armboard_.joint[2].angle(), armboard_.joint[3].angle(),
             armboard_.joint[4].angle(), armboard_.joint[5].angle());
 
         RCLCPP_INFO(
             get_logger(),
-            ".joint_1=%lld,.joint_2=%d,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
+            ".joint_1=%lld,.joint_2=%lld,.joint_3=%lld,.joint_4=%lld,.joint_5=%lld,.joint_6=%lld",
             static_cast<long long>(armboard_.joint[0].last_raw_angle()),
-            encoderboard_.joint2_encoder.get_raw_angle(),
+            static_cast<long long>(encoderboard_.joint2_encoder.last_raw_angle()),
             static_cast<long long>(armboard_.joint[2].last_raw_angle()),
             static_cast<long long>(armboard_.joint[3].last_raw_angle()),
             static_cast<long long>(armboard_.joint[4].last_raw_angle()),
             static_cast<long long>(armboard_.joint[5].last_raw_angle()));
 
-        RCLCPP_INFO(get_logger(), ".big_yaw=%d", rightboard_.big_yaw.get_raw_angle());
+        RCLCPP_INFO(
+            get_logger(), ".big_yaw=%lld",
+            static_cast<long long>(rightboard_.big_yaw.last_raw_angle()));
     }
 
     rclcpp::Logger logger_;
@@ -730,7 +732,7 @@ private:
                   std::span<ReceiveMissingWatchdog::Endpoint>{receive_watchdog_entries_}) {
             using namespace device;
             joint2_encoder.configure(
-                EncoderConfig{EncoderType::KTH7823}.set_encoder_zero_point(
+                Encoder::Config{Encoder::Type::kKTH7823}.set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("joint2_zero_point").as_int())));
             board_ = std::make_unique<librmcs::board::CBoard>(
                 *this, static_cast<std::string>(serial_filter),
@@ -741,7 +743,7 @@ private:
 
         void update() {
             using namespace device;
-            joint2_encoder.update();
+            joint2_encoder.update_status();
             receive_watchdog_.tick();
             image_parser_.update();
         }
@@ -803,22 +805,24 @@ private:
                   engineer.get_logger(), "left_board",
                   std::span<ReceiveMissingWatchdog::Endpoint>{receive_watchdog_entries_}) {
             Steering_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 3}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_lf_zero_point").as_int())));
             Steering_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 4}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_lb_zero_point").as_int())));
 
             Wheel_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}.set_reduction_ratio(
+                    18.2));
             Wheel_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}.set_reduction_ratio(
+                    18.2));
             Leg_Motor_lf.configure(
                 device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}
                     .set_reversed()
@@ -826,13 +830,18 @@ private:
                         static_cast<uint16_t>(
                             engineer.get_parameter("leg_lf_motor_zero_point").as_int())));
             Leg_Motor_lb.configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(277.6));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}.set_reduction_ratio(
+                    277.6));
             Leg_ecd_lb.configure(
-                device::EncoderConfig{device::EncoderType::Old_}.reverse().set_encoder_zero_point(
-                    static_cast<int>(engineer.get_parameter("leg_lb_ecd_zero_point").as_int())));
+                device::Encoder::Config{device::Encoder::Type::kOld}
+                    .set_reversed()
+                    .set_encoder_zero_point(
+                        static_cast<int>(
+                            engineer.get_parameter("leg_lb_ecd_zero_point").as_int())));
             Omni_Motors.configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 3}
+                    .set_reversed()
+                    .set_reduction_ratio(18.2));
             engineer.register_output(
                 "/leg/joint/lb/control_theta_error", leg_joint_lb_control_theta_error, NAN);
             engineer_command.register_input("/leg/joint/lb/target_theta", leg_lb_target_theta_);
@@ -896,19 +905,19 @@ private:
                                    });
         }
         void update() {
-            Omni_Motors.update();
+            Omni_Motors.update_status();
             for (auto& motor : Steering_motors) {
-                motor.update();
+                motor.update_status();
             }
             for (auto& motor : Wheel_motors) {
-                motor.update();
+                motor.update_status();
             }
             Leg_Motor_lf.update_status();
-            Leg_Motor_lb.update();
-            Leg_ecd_lb.update();
+            Leg_Motor_lb.update_status();
+            Leg_ecd_lb.update_status();
             power_meter.update();
             *leg_joint_lb_control_theta_error =
-                rmcs_utility::normalize_angle(*leg_lb_target_theta_ - Leg_ecd_lb.get_angle());
+                rmcs_utility::normalize_angle(*leg_lb_target_theta_ - Leg_ecd_lb.angle());
             receive_watchdog_.tick();
         }
         void command() {
@@ -1065,35 +1074,39 @@ private:
                   engineer.get_logger(), "right_board",
                   std::span<ReceiveMissingWatchdog::Endpoint>{receive_watchdog_entries_}) {
             Steering_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_rb_zero_point").as_int())));
             Steering_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 2}
+                    .set_reversed()
                     .set_encoder_zero_point(
                         static_cast<int>(
                             engineer.get_parameter("steering_rf_zero_point").as_int())));
             Wheel_motors[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}.set_reduction_ratio(
+                    18.2));
             Wheel_motors[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}.set_reduction_ratio(
+                    18.2));
             Omni_Motors.configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.set_reduction_ratio(18.2));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 3}.set_reduction_ratio(
+                    18.2));
             Leg_Motor_rb.configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    277.6));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
+                    .set_reduction_ratio(277.6));
             Leg_Motor_rf.configure(
                 device::LkMotor::Config{device::LkMotor::Type::kMG5010Ei36}.set_encoder_zero_point(
                     static_cast<uint16_t>(
                         engineer.get_parameter("leg_rf_motor_zero_point").as_int())));
             Leg_ecd_rb.configure(
-                device::EncoderConfig{device::EncoderType::Old_}.set_encoder_zero_point(
+                device::Encoder::Config{device::Encoder::Type::kOld}.set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("leg_rb_ecd_zero_point").as_int())));
             big_yaw.configure(
-                device::DMMotorConfig{device::DMMotorType::DM8009}.set_encoder_zero_point(
+                device::DMMotor::Config{device::DMMotor::Type::kDM8009}.set_encoder_zero_point(
                     static_cast<int>(engineer.get_parameter("big_yaw_zero_point").as_int())));
             engineer.register_output(
                 "/leg/joint/rb/control_theta_error", leg_joint_rb_control_theta_error, NAN);
@@ -1161,24 +1174,24 @@ private:
             tx.can_transmit(
                 Spec::kCans.kCan2, {
                                        .can_id = 0x3,
-                                       .can_data = big_yaw.dm_close_command().as_bytes(),
+                                       .can_data = big_yaw.generate_disable_command().as_bytes(),
                                    });
         }
         void update() {
-            Omni_Motors.update();
+            Omni_Motors.update_status();
             for (auto& motor : Steering_motors) {
-                motor.update();
+                motor.update_status();
             }
             for (auto& motor : Wheel_motors) {
-                motor.update();
+                motor.update_status();
             }
             Leg_Motor_rf.update_status();
-            Leg_Motor_rb.update();
-            Leg_ecd_rb.update();
-            big_yaw.update();
+            Leg_Motor_rb.update_status();
+            Leg_ecd_rb.update_status();
+            big_yaw.update_status();
             tof.update();
             *leg_joint_rb_control_theta_error =
-                rmcs_utility::normalize_angle(*leg_rb_target_theta_ - Leg_ecd_rb.get_angle());
+                rmcs_utility::normalize_angle(*leg_rb_target_theta_ - Leg_ecd_rb.angle());
             receive_watchdog_.tick();
         }
 
@@ -1216,12 +1229,12 @@ private:
                                        });
 
                 device::CanPacket8 yaw_command;
-                if (*is_arm_enable && big_yaw.get_state() != 0 && big_yaw.get_state() != 1) {
-                    yaw_command = big_yaw.dm_clear_error_command();
+                if (*is_arm_enable && big_yaw.state() != 0 && big_yaw.state() != 1) {
+                    yaw_command = big_yaw.generate_clear_error_command();
                 } else if (!*is_arm_enable) {
-                    yaw_command = big_yaw.dm_close_command();
-                } else if (*is_arm_enable && big_yaw.get_state() == 0) {
-                    yaw_command = big_yaw.dm_enable_command();
+                    yaw_command = big_yaw.generate_disable_command();
+                } else if (*is_arm_enable && big_yaw.state() == 0) {
+                    yaw_command = big_yaw.generate_enable_command();
                 } else {
                     yaw_command = big_yaw.generate_torque_command();
                 }

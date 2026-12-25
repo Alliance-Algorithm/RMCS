@@ -15,6 +15,7 @@
 #include <rmcs_msgs/shoot_mode.hpp>
 #include <rmcs_msgs/shoot_status.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/fps_counter.hpp>
 
 namespace rmcs_core::controller::shooting {
@@ -32,6 +33,7 @@ public:
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/keyboard", keyboard_);
+        register_input("/tank/priority_mode", priority_mode_);
 
         auto friction_wheels = get_parameter("friction_wheels").as_string_array();
         auto friction_working_velocities = get_parameter("friction_velocities").as_double_array();
@@ -80,26 +82,30 @@ public:
             return;
         }
 
-        if (switch_right != Switch::DOWN) {
-            update_friction_working_velocity_outputs();
+        if (*priority_mode_ == PriorityMode::SHOOTING_PRIORITY) {
+            if (switch_right != Switch::DOWN) {
+                update_friction_working_velocity_outputs();
 
-            if ((!last_keyboard_.v && keyboard.v)
-                || (last_switch_left_ == Switch::MIDDLE && switch_left == Switch::UP)) {
-                friction_enabled_ = !friction_enabled_;
-                RCLCPP_INFO(logger_, "Friction %s", friction_enabled_ ? "enabled" : "disabled");
+                if ((!last_keyboard_.v && keyboard.v)
+                    || (last_switch_left_ == Switch::MIDDLE && switch_left == Switch::UP)) {
+                    friction_enabled_ = !friction_enabled_;
+                    RCLCPP_INFO(logger_, "Friction %s", friction_enabled_ ? "enabled" : "disabled");
+                }
+
+                update_friction_velocities();
+                update_friction_status();
+                if (*friction_jammed_)
+                    RCLCPP_INFO(logger_, "Friction Jammed!");
+                if (*bullet_fired_)
+                    RCLCPP_INFO(logger_, "Bullet Fired!");
             }
-
-            update_friction_velocities();
-            update_friction_status();
-            if (*friction_jammed_)
-                RCLCPP_INFO(logger_, "Friction Jammed!");
-            if (*bullet_fired_)
-                RCLCPP_INFO(logger_, "Bullet Fired!");
-
-            last_switch_right_ = switch_right;
-            last_switch_left_ = switch_left;
-            last_keyboard_ = keyboard;
+        } else {
+            reset_all_controls();
         }
+
+        last_switch_right_ = switch_right;
+        last_switch_left_ = switch_left;
+        last_keyboard_ = keyboard;
     }
 
 private:
@@ -224,6 +230,7 @@ private:
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Keyboard> keyboard_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
 
     rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;
     rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;

@@ -116,4 +116,10 @@
   <class type="rmcs_core::controller::gimbal::TankGimbalController" base_class_type="rmcs_executor::Component">
     <description>Standalone dual-yaw gimbal controller with IMU and Encoder modes for tank.</description>
   </class>
+  <class type="rmcs_core::controller::identification::SweptFrequencyController" base_class_type="rmcs_executor::Component">
+    <description>Swept frequency identification controller.</description>
+  </class>
+  <class type="rmcs_core::controller::mode::TankModeController" base_class_type="rmcs_executor::Component">
+    <description>Centralized mode manager for tank subsystems.</description>
+  </class>
 </library>

@@ -126,15 +126,16 @@ private:
             chassis_board_.steering_motor_[3].calibrate_zero_point());
         RCLCPP_INFO(
             get_logger(),
-            "\njoint_1:%ld\njoint_2:%d\njoint_3:%d\njoint_4:%d\njoint_5:%ld\njoint_6:%ld\n"
+            "\njoint_1:%ld\njoint_2:%ld\njoint_3:%ld\njoint_4:%ld\njoint_5:%ld\njoint_6:%ld\n"
             "joint_7:%ld\ngripper:%ld",
-            arm_board_.joint1_.calibrate_zero_point(), arm_board_.encoder_.get_raw_angle(),
-            arm_board_.joint3_.get_raw_angle(), arm_board_.joint4_.get_raw_angle(),
+            arm_board_.joint1_.calibrate_zero_point(), arm_board_.encoder_.calibrate_zero_point(),
+            arm_board_.joint3_.calibrate_zero_point(), arm_board_.joint4_.calibrate_zero_point(),
             arm_board_.joint5_.calibrate_zero_point(), arm_board_.joint6_.calibrate_zero_point(),
             arm_board_.joint7_.calibrate_zero_point(), arm_board_.gripper_.calibrate_zero_point());
         RCLCPP_INFO(
-            get_logger(), "\nbottom_yaw:%d\ntop_yaw:%ld\npitch:%ld\nbullet_feeder:%ld",
-            chassis_board_.bottom_yaw_.get_raw_angle(), arm_board_.top_yaw_.calibrate_zero_point(),
+            get_logger(), "\nbottom_yaw:%ld\ntop_yaw:%ld\npitch:%ld\nbullet_feeder:%ld",
+            chassis_board_.bottom_yaw_.calibrate_zero_point(),
+            arm_board_.top_yaw_.calibrate_zero_point(),
             shooting_board_.pitch_.calibrate_zero_point(),
             shooting_board_.bullet_feeder_.calibrate_zero_point());
     }
@@ -182,58 +183,62 @@ private:
             };
 
             steering_motor_[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(zero_point("steering_left_front_zero_point")));
             steering_motor_[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(zero_point("steering_left_back_zero_point")));
             steering_motor_[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(zero_point("steering_right_back_zero_point")));
             steering_motor_[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::GM6020}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kGM6020, 1}
+                    .set_reversed()
                     .set_encoder_zero_point(zero_point("steering_right_front_zero_point")));
 
             wheel_motor_[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             wheel_motor_[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             wheel_motor_[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
             wheel_motor_[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}.reverse().set_reduction_ratio(
-                    2232. / 169.));
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 1}
+                    .set_reversed()
+                    .set_reduction_ratio(2232. / 169.));
 
             lift_motor_[0].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(27.));
             lift_motor_[1].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(27.));
             lift_motor_[2].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(27.));
             lift_motor_[3].configure(
-                device::DjiMotorConfig{device::DjiMotorType::M3508}
-                    .reverse()
+                device::DjiMotor::Config{device::DjiMotor::Type::kM3508, 2}
+                    .set_reversed()
                     .enable_multi_turn_angle()
                     .set_reduction_ratio(27.));
 
             bottom_yaw_.configure(
-                device::DMMotorConfig{device::DMMotorType::DM8009}.set_encoder_zero_point(
+                device::DMMotor::Config{device::DMMotor::Type::kDM8009}.set_encoder_zero_point(
                     zero_point("bottom_yaw_zero_point")));
 
             tank.register_output("/chassis/yaw_imu_velocity", yaw_imu_velocity_, NAN);
@@ -246,9 +251,7 @@ private:
             bmi088_.set_coordinate_mapping(
                 [](double x, double y, double z) { return std::make_tuple(+y, -x, +z); });
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter,
-                make_usb_event_thread_options(get_logger(), "usb_chassis"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
         }
         ~ChassisBoard() final {
             if (!board_)
@@ -256,10 +259,11 @@ private:
             try {
                 auto tx = board_->start_transmit();
                 tx.can_transmit(
-                    Spec::kCans.kCan2, {
-                                           .can_id = 0x001,
-                                           .can_data = bottom_yaw_.dm_close_command().as_bytes(),
-                                       });
+                    Spec::kCans.kCan2,
+                    {
+                        .can_id = 0x001,
+                        .can_data = bottom_yaw_.generate_disable_command().as_bytes(),
+                    });
             } catch (...) {}
         }
 
@@ -268,7 +272,6 @@ private:
             update_motor();
         }
         void command(const device::Dr16& dr16) {
-            const bool bottom_yaw_enabled = dm_enable(dr16);
             auto tx = board_->start_transmit();
 
             for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
@@ -297,7 +300,7 @@ private:
                                  });
             }
 
-            if (bottom_yaw_enabled) {
+            if (dm_enable(dr16, tx)) {
                 tx.can_transmit(
                     Spec::kCans.kCan2,
                     {
@@ -329,12 +332,12 @@ private:
 
         void update_motor() {
             for (auto& motor : steering_motor_)
-                motor.update();
+                motor.update_status();
             for (auto& motor : wheel_motor_)
-                motor.update();
+                motor.update_status();
             for (auto& motor : lift_motor_)
-                motor.update();
-            bottom_yaw_.update();
+                motor.update_status();
+            bottom_yaw_.update_status();
         }
 
     protected:
@@ -371,7 +374,8 @@ private:
         }
 
     private:
-        bool dm_enable(const device::Dr16& dr16) {
+        template <typename Tx>
+        bool dm_enable(const device::Dr16& dr16, Tx& tx) {
             const auto switch_left = dr16.switch_left();
             const auto switch_right = dr16.switch_right();
 
@@ -382,12 +386,12 @@ private:
                  || switch_right == rmcs_msgs::Switch::UNKNOWN)
                 || (switch_left == rmcs_msgs::Switch::DOWN
                     && switch_right == rmcs_msgs::Switch::DOWN)) {
-                auto tx = board_->start_transmit();
                 tx.can_transmit(
-                    Spec::kCans.kCan2, {
-                                           .can_id = 0x001,
-                                           .can_data = bottom_yaw_.dm_close_command().as_bytes(),
-                                       });
+                    Spec::kCans.kCan2,
+                    {
+                        .can_id = 0x001,
+                        .can_data = bottom_yaw_.generate_disable_command().as_bytes(),
+                    });
 
                 enable_step = 0;
                 even = false;
@@ -403,20 +407,20 @@ private:
             if (!even)
                 return false;
 
-            auto tx = board_->start_transmit();
             if (enable_step < kClearErrorCount) {
                 tx.can_transmit(
                     Spec::kCans.kCan2,
                     {
                         .can_id = 0x001,
-                        .can_data = bottom_yaw_.dm_clear_error_command().as_bytes(),
+                        .can_data = bottom_yaw_.generate_clear_error_command().as_bytes(),
                     });
             } else {
                 tx.can_transmit(
-                    Spec::kCans.kCan2, {
-                                           .can_id = 0x001,
-                                           .can_data = bottom_yaw_.dm_enable_command().as_bytes(),
-                                       });
+                    Spec::kCans.kCan2,
+                    {
+                        .can_id = 0x001,
+                        .can_data = bottom_yaw_.generate_enable_command().as_bytes(),
+                    });
             }
             ++enable_step;
             return false;
@@ -458,10 +462,8 @@ private:
             , encoder_(tank, "/arm/joint_2/encoder")
             , top_yaw_(tank, tank_command, "/gimbal/top_yaw") {
 
-            using device::EncoderConfig;
-            using device::EncoderType;
-            using device::JimiDynamicConfig;
-            using device::JimiDynamicType;
+            using device::Encoder;
+            using device::JimiDynamic;
             using device::LkMotor;
 
             auto zero_point = [&tank](const char* name) {
@@ -474,11 +476,11 @@ private:
                     .set_reversed());
             joint2_.configure(LkMotor::Config{LkMotor::Type::kMF7015V210T}.set_gear_ratio(45.0));
             joint3_.configure(
-                JimiDynamicConfig{JimiDynamicType::G6618}
+                JimiDynamic::Config{JimiDynamic::Type::kG6618}
                     .set_encoder_zero_point(zero_point("joint3_zero_point"))
                     .set_node_id(3));
             joint4_.configure(
-                JimiDynamicConfig{JimiDynamicType::G6618}
+                JimiDynamic::Config{JimiDynamic::Type::kG6618}
                     .set_encoder_zero_point(zero_point("joint4_zero_point"))
                     .set_node_id(4));
             joint5_.configure(
@@ -499,9 +501,13 @@ private:
                     .set_reversed());
 
             encoder_.configure(
-                EncoderConfig{EncoderType::KTH7823}
+                Encoder::Config{Encoder::Type::kKTH7823}
                     .set_encoder_zero_point(zero_point("joint2_zero_point"))
-                    .reverse());
+                    .set_reversed());
+
+            top_yaw_.configure(
+                LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(
+                    zero_point("top_yaw_zero_point")));
 
             top_yaw_.configure(
                 LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(
@@ -524,8 +530,7 @@ private:
             tank_command.register_input("/arm/joint_4/target_theta", joint4_target_theta_);
             tank_command.register_input("/arm/pid_enabled", pid_enabled_, false);
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_arm"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
         }
 
         ~ArmBoard() final {
@@ -533,6 +538,12 @@ private:
                 return;
             try {
                 auto tx = board_->start_transmit();
+                tx.can_transmit(
+                    Spec::kCans.kCan0, {.can_id = joint3_.get_close_id(),
+                                        .can_data = joint3_.close_command().as_bytes()});
+                tx.can_transmit(
+                    Spec::kCans.kCan0, {.can_id = joint4_.get_close_id(),
+                                        .can_data = joint4_.close_command().as_bytes()});
                 tx.can_transmit(
                     Spec::kCans.kCan3,
                     {.can_id = 0x142, .can_data = top_yaw_.generate_disable_command().as_bytes()});
@@ -542,24 +553,23 @@ private:
         void update() {
             joint1_.update_status();
             joint2_.update_status();
-            joint3_.update();
-            joint4_.update();
+            joint3_.update_status();
+            joint4_.update_status();
             joint5_.update_status();
             joint6_.update_status();
             joint7_.update_status();
             gripper_.update_status();
-            encoder_.update();
+            encoder_.update_status();
             top_yaw_.update_status();
 
-            if (!joint3_.has_feedback() || static_cast<int>(joint3_.get_state()) == 0x0F
-                || !joint4_.has_feedback() || static_cast<int>(joint4_.get_state()) == 0x0F) {
+            if (!joint3_.feedback_valid() || !joint4_.feedback_valid()) {
                 RCLCPP_WARN_THROTTLE(
                     get_logger(), *get_clock(), 2000,
                     "G6618 feedback invalid: j3(rx=%d, err=0x%X) j4(rx=%d, err=0x%X)",
                     static_cast<int>(joint3_.has_feedback()),
-                    static_cast<unsigned>(joint3_.get_state()),
+                    static_cast<unsigned>(joint3_.state()),
                     static_cast<int>(joint4_.has_feedback()),
-                    static_cast<unsigned>(joint4_.get_state()));
+                    static_cast<unsigned>(joint4_.state()));
             }
 
             // log_can_scan();
@@ -570,8 +580,6 @@ private:
             // return;
 
             auto tx = board_->start_transmit();
-
-            jimi_enable(dr16, joint3_, joint4_);
 
             static bool even = false;
             if (even) {
@@ -588,25 +596,27 @@ private:
                     Spec::kCans.kCan1,
                     {.can_id = 0x146, .can_data = joint6_.generate_torque_command().as_bytes()});
             } else {
-                const bool mit_pid_enabled = !pid_enabled_.ready() || *pid_enabled_;
-                const bool j3_mit_active =
-                    mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 3);
-                const bool j4_mit_active =
-                    mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 4);
-                auto j3_cmd = joint3_.generate_mit_command(
-                    *joint3_target_theta_, 0.0, j3_mit_active ? joint3_mit_kp_ : 0.0,
-                    j3_mit_active ? joint3_mit_kd_ : 0.0, joint3_.get_control_torque(),
-                    *joint3_theta_);
-                auto j4_cmd = joint4_.generate_mit_command(
-                    *joint4_target_theta_, 0.0, j4_mit_active ? joint4_mit_kp_ : 0.0,
-                    j4_mit_active ? joint4_mit_kd_ : 0.0, joint4_.get_control_torque(),
-                    *joint4_theta_);
-                tx.can_transmit(
-                    Spec::kCans.kCan0,
-                    {.can_id = joint3_.get_mit_command_id(), .can_data = j3_cmd.as_bytes()});
-                tx.can_transmit(
-                    Spec::kCans.kCan0,
-                    {.can_id = joint4_.get_mit_command_id(), .can_data = j4_cmd.as_bytes()});
+                if (jimi_enable(dr16, tx, joint3_, joint4_)) {
+                    const bool mit_pid_enabled = !pid_enabled_.ready() || *pid_enabled_;
+                    const bool j3_mit_active =
+                        mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 3);
+                    const bool j4_mit_active =
+                        mit_pid_enabled && (pid_active_joint_ == 0 || pid_active_joint_ == 4);
+                    auto j3_cmd = joint3_.generate_mit_command(
+                        *joint3_target_theta_, 0.0, j3_mit_active ? joint3_mit_kp_ : 0.0,
+                        j3_mit_active ? joint3_mit_kd_ : 0.0, joint3_.control_torque(),
+                        *joint3_theta_);
+                    auto j4_cmd = joint4_.generate_mit_command(
+                        *joint4_target_theta_, 0.0, j4_mit_active ? joint4_mit_kp_ : 0.0,
+                        j4_mit_active ? joint4_mit_kd_ : 0.0, joint4_.control_torque(),
+                        *joint4_theta_);
+                    tx.can_transmit(
+                        Spec::kCans.kCan0,
+                        {.can_id = joint3_.get_mit_command_id(), .can_data = j3_cmd.as_bytes()});
+                    tx.can_transmit(
+                        Spec::kCans.kCan0,
+                        {.can_id = joint4_.get_mit_command_id(), .can_data = j4_cmd.as_bytes()});
+                }
                 tx.can_transmit(
                     Spec::kCans.kCan1,
                     {.can_id = 0x141, .can_data = joint7_.generate_torque_command().as_bytes()});
@@ -654,38 +664,30 @@ private:
         }
 
     private:
-        template <typename... JimiMotors>
-        void jimi_enable(const device::Dr16& dr16, JimiMotors&... motors) {
+        template <typename Tx, typename... JimiMotors>
+        bool jimi_enable(const device::Dr16& dr16, Tx& tx, JimiMotors&... motors) {
             const auto switch_left = dr16.switch_left();
             const auto switch_right = dr16.switch_right();
 
             static int enable_step = 0;
-            static bool even = false;
 
             if ((switch_left == rmcs_msgs::Switch::UNKNOWN
                  || switch_right == rmcs_msgs::Switch::UNKNOWN)
                 || (switch_left == rmcs_msgs::Switch::DOWN
                     && switch_right == rmcs_msgs::Switch::DOWN)) {
-                auto tx = board_->start_transmit();
                 (..., tx.can_transmit(
                           Spec::kCans.kCan0, {.can_id = motors.get_close_id(),
                                               .can_data = motors.close_command().as_bytes()}));
 
                 enable_step = 0;
-                even = false;
-                return;
+                return false;
             }
 
-            constexpr int kClearErrorCount = 5;
-            constexpr int kEnableCount = 5;
+            constexpr int kClearErrorCount = 1;
+            constexpr int kEnableCount = 1;
             if (enable_step >= kClearErrorCount + kEnableCount)
-                return;
+                return true;
 
-            even = !even;
-            if (!even)
-                return;
-
-            auto tx = board_->start_transmit();
             if (enable_step < kClearErrorCount) {
                 (...,
                  tx.can_transmit(
@@ -697,6 +699,7 @@ private:
                                               .can_data = motors.enable_command().as_bytes()}));
             }
             ++enable_step;
+            return false;
         }
 
         device::LkMotor joint1_;
@@ -736,12 +739,11 @@ private:
                   {tank, tank_command, "/shooting/friction_motor/upper"},
                   {tank, tank_command, "/shooting/friction_motor/left"},
                   {tank, tank_command, "/shooting/friction_motor/right"})
-            , gripper_(tank, tank_command, "/shooting/gripper_motor")
+            , gripper_(tank, tank_command, "/shooting/gripper")
             , bullet_feeder_(tank, tank_command, "/gimbal/bullet_feeder")
             , pitch_(tank, tank_command, "/gimbal/pitch") {
 
-            using device::DjiMotorConfig;
-            using device::DjiMotorType;
+            using device::DjiMotor;
             using device::LkMotor;
 
             auto zero_point = [&tank](const char* name) {
@@ -749,14 +751,19 @@ private:
             };
 
             friction_wheel_[0].configure(
-                DjiMotorConfig{DjiMotorType::M3508}.set_reduction_ratio(1.0).reverse());
+                DjiMotor::Config{DjiMotor::Type::kM3508, 1}
+                    .set_reduction_ratio(1.0)
+                    .set_reversed());
             friction_wheel_[1].configure(
-                DjiMotorConfig{DjiMotorType::M3508}.set_reduction_ratio(1.0));
+                DjiMotor::Config{DjiMotor::Type::kM3508, 2}.set_reduction_ratio(1.0));
             friction_wheel_[2].configure(
-                DjiMotorConfig{DjiMotorType::M3508}.set_reduction_ratio(1.0).reverse());
+                DjiMotor::Config{DjiMotor::Type::kM3508, 3}
+                    .set_reduction_ratio(1.0)
+                    .set_reversed());
             gripper_.configure(
-                DjiMotorConfig{DjiMotorType::M3508}.enable_multi_turn_angle().set_reduction_ratio(
-                    1.0));
+                DjiMotor::Config{DjiMotor::Type::kM3508, 4}
+                    .enable_multi_turn_angle()
+                    .set_reduction_ratio(33.0 / 16.0));
             bullet_feeder_.configure(
                 LkMotor::Config{LkMotor::Type::kMG5010Ei10}
                     .enable_multi_turn_angle()
@@ -798,9 +805,7 @@ private:
             };
             tank.register_output("/referee/serial", referee_serial_, std::move(referee_serial));
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter,
-                make_usb_event_thread_options(get_logger(), "usb_shooting"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
             // 临时屏蔽以排查射击板下行满问题（当前 use_hardware_sync: false）
             // auto tx = board_->start_transmit();
             // tx.uart_config(Spec::kUarts.kUart0, {.baudrate = 115200});
@@ -843,8 +848,8 @@ private:
 
         void update() {
             for (auto& motor : friction_wheel_)
-                motor.update();
-            gripper_.update();
+                motor.update_status();
+            gripper_.update_status();
             bullet_feeder_.update_status();
             pitch_.update_status();
             dr16_.update_status();

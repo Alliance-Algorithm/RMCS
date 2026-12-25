@@ -10,6 +10,7 @@
 #include <rmcs_msgs/mouse.hpp>
 #include <rmcs_msgs/shoot_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 
 #include "controller/pid/pid_calculator.hpp"
 #include "filter/alpha_beta_angle_filter.hpp"
@@ -64,6 +65,7 @@ public:
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/mouse", mouse_);
+        register_input("/tank/priority_mode", priority_mode_);
 
         register_input("/auto_aim/should_shoot", should_shoot_, false);
         register_input("/auto_aim/single_shoot", single_shoot_, false);
@@ -97,7 +99,7 @@ public:
         if ((switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN)
             || (switch_left == Switch::DOWN && switch_right == Switch::DOWN)) {
             reset_all_controls();
-        } else {
+        } else if (*priority_mode_ == PriorityMode::SHOOTING_PRIORITY) {
             update_shot_delay();
 
             const bool manual_fire = (!last_mouse_.left && mouse.left)
@@ -291,6 +293,7 @@ private:
 
     InputInterface<rmcs_msgs::Switch> switch_right_, switch_left_;
     InputInterface<rmcs_msgs::Mouse> mouse_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
     rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;
     rmcs_msgs::Mouse last_mouse_ = rmcs_msgs::Mouse::zero();
 

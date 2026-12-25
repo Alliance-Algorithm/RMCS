@@ -14,6 +14,7 @@
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/chassis_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
 namespace rmcs_core::controller::chassis {
@@ -34,6 +35,8 @@ public:
         register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/switch/left", switch_left_);
+        register_input("/tank/priority_mode", priority_mode_);
+        register_input("/chassis/control_mode", chassis_control_mode_);
 
         register_input("/gimbal/yaw/angle", gimbal_yaw_angle_, false);
 
@@ -108,7 +111,6 @@ public:
             update_velocity_control();
         } while (false);
 
-        last_switch_right_ = switch_right;
         last_switch_left_ = switch_left;
     }
 
@@ -163,18 +165,14 @@ private:
     void mode_selection(rmcs_msgs::Switch switch_left, rmcs_msgs::Switch switch_right) {
         using namespace rmcs_msgs;
 
-        auto mode = chassis_mode_;
-        if (switch_left == Switch::MIDDLE) {
-            if (last_switch_right_ == Switch::MIDDLE && switch_right == Switch::DOWN) {
-                if (mode != ChassisMode::SPIN) {
-                    mode = ChassisMode::SPIN;
-                    spinning_forward_ = !spinning_forward_;
-                } else {
-                    mode = ChassisMode::Flow;
-                }
-            }
-        } else if (switch_left == Switch::UP) {
-            if (last_switch_right_ == Switch::MIDDLE && switch_right == Switch::DOWN) {
+        const auto mode = *chassis_control_mode_;
+        if (mode == ChassisMode::SPIN && chassis_mode_ != ChassisMode::SPIN) {
+            spinning_forward_ = !spinning_forward_;
+        }
+
+        if (*priority_mode_ == PriorityMode::SHOOTING_PRIORITY) {
+            if (switch_right == Switch::DOWN && last_switch_left_ == Switch::MIDDLE
+                && switch_left == Switch::UP) {
                 climber_step_ = (climber_step_ + 1) % kClimberStepCount;
                 apply_climber_state();
                 node::info("Climber step -> {} ({}).", climber_step_, climber_.state_str());
@@ -194,6 +192,8 @@ private:
         *chassis_control_velocity_ = {kNaN, kNaN, kNaN};
         *chassis_control_power_limit_ = 0.0;
 
+        climber_step_ = 0;
+        climber_.reset();
         for (auto& lift : lifts_) {
             *lift.target_angle = kNaN;
         }
@@ -215,6 +215,7 @@ private:
             spin_stuck_count_ = 0;
             return;
         }
+    }
 
         if (mode != ChassisMode::SPIN || !chassis_yaw_velocity_imu_.ready()) {
             spin_stuck_count_ = 0;
@@ -246,6 +247,10 @@ private:
     }
 
     Eigen::Vector2d update_translational_velocity_control() {
+        if (chassis_mode_ == rmcs_msgs::ChassisMode::None) {
+            return Eigen::Vector2d::Zero();
+        }
+
         Eigen::Vector2d translational_velocity =
             Eigen::Rotation2Dd{*gimbal_yaw_angle_} * (*joystick_left_);
 
@@ -303,9 +308,10 @@ private:
     InputInterface<Eigen::Vector2d> joystick_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<rmcs_msgs::Switch> switch_left_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
+    InputInterface<rmcs_msgs::ChassisMode> chassis_control_mode_;
 
     bool initial_check_done_ = false;
-    rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;
     rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;
 
     InputInterface<double> gimbal_yaw_angle_;

@@ -11,7 +11,7 @@
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rmcs_executor/component.hpp>
-#include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/arm_mode.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 
 namespace rmcs_core::controller::arm {
@@ -35,8 +35,7 @@ public:
         register_output("/arm/enable_flag", enabled_, false);
         register_output("/arm/gripper/motor/control_torque", gripper_control_torque_, NAN);
         register_input("urdf_loaded", is_loaded_);
-        register_input("/remote/switch/left", switch_left_);
-        register_input("/remote/switch/right", switch_right_);
+        register_input("/arm/mode", arm_mode_);
         register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/joystick/right", joystick_right_);
 
@@ -63,17 +62,9 @@ public:
     }
 
     void update() override {
-        // Enable in UP+UP (base/arm) or UP+MIDDLE (wrist) after seeing a disarmed state, with
-        // URDF loaded and all joint feedback finite; any other combination cuts control.
-        const auto left = *switch_left_;
-        const auto right = *switch_right_;
-        const bool mode_pos =
-            (left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::UP);
-        const bool mode_ori =
-            (left == rmcs_msgs::Switch::UP && right == rmcs_msgs::Switch::MIDDLE);
+        const bool mode_pos = (*arm_mode_ == rmcs_msgs::ArmMode::DT7_Control_Position);
+        const bool mode_ori = (*arm_mode_ == rmcs_msgs::ArmMode::DT7_Control_Orientation);
         const bool switches_active = mode_pos || mode_ori;
-        if (!switches_active)
-            disarmed_seen_ = true;
 
         bool all_theta_finite = true;
         for (int64_t i = 0; i < num_axis_; ++i) {
@@ -83,7 +74,7 @@ public:
             }
         }
 
-        *enabled_ = switches_active && disarmed_seen_ && *is_loaded_ && all_theta_finite;
+        *enabled_ = switches_active && *is_loaded_ && all_theta_finite;
         *gripper_control_torque_ = NAN;
 
         if (!*enabled_) {
@@ -154,10 +145,8 @@ private:
     OutputInterface<bool> enabled_;
     OutputInterface<double> gripper_control_torque_;
     InputInterface<bool> is_loaded_;
-    bool disarmed_seen_ = false;
     bool last_enabled_ = false;
-    InputInterface<rmcs_msgs::Switch> switch_left_;
-    InputInterface<rmcs_msgs::Switch> switch_right_;
+    InputInterface<rmcs_msgs::ArmMode> arm_mode_;
     InputInterface<Eigen::Vector2d> joystick_left_;
     InputInterface<Eigen::Vector2d> joystick_right_;
     std::vector<InputInterface<double>> theta_;

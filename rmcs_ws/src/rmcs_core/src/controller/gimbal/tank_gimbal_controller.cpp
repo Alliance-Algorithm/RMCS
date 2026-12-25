@@ -8,8 +8,8 @@
 #include <rmcs_description/tf_description.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_msgs/gimbal_mode.hpp>
-#include <rmcs_msgs/keyboard.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_msgs/tank_mode.hpp>
 #include <rmcs_utility/normalize_angle.hpp>
 #include <rmcs_utility/rclcpp/node_mixin.hpp>
 
@@ -38,7 +38,8 @@ public:
         register_input("/remote/switch/left", switch_left_);
         register_input("/remote/switch/right", switch_right_);
         register_input("/remote/mouse/velocity", mouse_velocity_, false);
-        register_input("/remote/keyboard", keyboard_, false);
+        register_input("/tank/priority_mode", priority_mode_);
+        register_input("/gimbal/mode", gimbal_mode_);
 
         register_input("/tf", tf_, false);
 
@@ -53,7 +54,6 @@ public:
         register_input("/gimbal/pitch/velocity_imu", gimbal_pitch_velocity_imu_);
         register_input("/chassis/yaw_imu_velocity", chassis_yaw_velocity_imu_, false);
 
-        register_output("/gimbal/mode", gimbal_mode_, rmcs_msgs::GimbalMode::IMU);
         register_output("/gimbal/yaw/angle", yaw_angle_, 0.0);
         register_output("/gimbal/yaw/velocity", yaw_velocity_, 0.0);
         register_output("/gimbal/yaw/control_angle_error", yaw_angle_error_, kNaN);
@@ -67,8 +67,6 @@ public:
     void before_updating() override {
         if (!mouse_velocity_.ready())
             mouse_velocity_.make_and_bind_directly(Eigen::Vector2d::Zero());
-        if (!keyboard_.ready())
-            keyboard_.make_and_bind_directly(rmcs_msgs::Keyboard::zero());
         if (!chassis_yaw_velocity_imu_.ready()) {
             node::info("Failed to fetch \"/chassis/yaw_imu_velocity\", fallback to NaN.");
             chassis_yaw_velocity_imu_.bind_directly(kNaN);
@@ -82,52 +80,33 @@ public:
 
         const auto switch_left = *switch_left_;
         const auto switch_right = *switch_right_;
-        const auto keyboard = *keyboard_;
+        if ((switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN)
+            || (switch_left == Switch::DOWN && switch_right == Switch::DOWN)) {
+            reset_all_control();
+            return;
+        }
 
-        do {
-            if ((switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN)
-                || (switch_left == Switch::DOWN && switch_right == Switch::DOWN)) {
-                reset_all_control();
-                break;
-            }
+        const auto mode = *gimbal_mode_;
+        if (mode != last_gimbal_mode_) {
+            reset_pids();
+            imu_yaw_target_ = kNaN;
+            imu_pitch_target_ = kNaN;
+            encoder_top_yaw_target_ = kNaN;
+            encoder_pitch_target_ = kNaN;
+        }
 
-            if (switch_left == rmcs_msgs::Switch::MIDDLE) {
-                if (last_switch_right_ != rmcs_msgs::Switch::UP
-                    && switch_right == rmcs_msgs::Switch::UP) {
-                    gimbal_mode_state_ = gimbal_mode_state_ == GimbalMode::IMU ? GimbalMode::ENCODER
-                                                                               : GimbalMode::IMU;
-                }
-            } else if (!last_keyboard_.e && keyboard.e) {
-                gimbal_mode_state_ =
-                    gimbal_mode_state_ == GimbalMode::IMU ? GimbalMode::ENCODER : GimbalMode::IMU;
-            } else if (
-                !last_keyboard_.c && keyboard.c && gimbal_mode_state_ == GimbalMode::ENCODER) {
-                gimbal_mode_state_ = GimbalMode::IMU;
-            }
+        if (mode == GimbalMode::None) {
+            reset_all_control();
+            return;
+        }
 
-            const auto mode = gimbal_mode_state_;
-            *gimbal_mode_ = mode;
+        if (mode == GimbalMode::IMU) {
+            update_imu_mode();
+        } else {
+            update_encoder_mode();
+        }
 
-            if (mode != last_gimbal_mode_) {
-                reset_pids();
-                imu_yaw_target_ = kNaN;
-                imu_pitch_target_ = kNaN;
-                encoder_top_yaw_target_ = kNaN;
-                encoder_pitch_target_ = kNaN;
-            }
-
-            if (mode == GimbalMode::IMU) {
-                update_imu_mode();
-            } else {
-                update_encoder_mode();
-            }
-
-            last_gimbal_mode_ = mode;
-        } while (false);
-
-        last_keyboard_ = keyboard;
-        last_switch_left_ = switch_left;
-        last_switch_right_ = switch_right;
+        last_gimbal_mode_ = mode;
     }
 
 private:
@@ -151,9 +130,7 @@ private:
     void reset_all_control() {
         reset_pids();
 
-        gimbal_mode_state_ = rmcs_msgs::GimbalMode::IMU;
         last_gimbal_mode_ = rmcs_msgs::GimbalMode::IMU;
-        *gimbal_mode_ = rmcs_msgs::GimbalMode::IMU;
 
         imu_yaw_target_ = kNaN;
         imu_pitch_target_ = kNaN;
@@ -242,23 +219,29 @@ private:
         *yaw_angle_error_ = kNaN;
         *pitch_angle_error_ = kNaN;
 
-        if (std::isnan(encoder_top_yaw_target_)) {
+        const bool init_yaw = std::isnan(encoder_top_yaw_target_);
+        const bool init_pitch = std::isnan(encoder_pitch_target_);
+        if (init_yaw) {
             encoder_top_yaw_target_ =
                 std::clamp(*top_yaw_angle_, top_yaw_min_angle_, top_yaw_max_angle_);
-        } else {
-            const double yaw_shift = encoder_joystick_sensitivity_ * joystick_right_->y()
-                                   + encoder_mouse_sensitivity_ * mouse_velocity_->y();
-            encoder_top_yaw_target_ = std::clamp(
-                encoder_top_yaw_target_ + yaw_shift, top_yaw_min_angle_, top_yaw_max_angle_);
+        }
+        if (init_pitch) {
+            encoder_pitch_target_ = std::clamp(*pitch_angle_, pitch_min_angle_, pitch_max_angle_);
         }
 
-        if (std::isnan(encoder_pitch_target_)) {
-            encoder_pitch_target_ = std::clamp(*pitch_angle_, pitch_min_angle_, pitch_max_angle_);
-        } else {
-            const double pitch_shift = -encoder_joystick_sensitivity_ * joystick_right_->x()
-                                     + encoder_mouse_pitch_sensitivity_ * mouse_velocity_->x();
-            encoder_pitch_target_ = std::clamp(
-                encoder_pitch_target_ + pitch_shift, pitch_min_angle_, pitch_max_angle_);
+        if (*priority_mode_ == rmcs_msgs::PriorityMode::SHOOTING_PRIORITY) {
+            if (!init_yaw) {
+                const double yaw_shift = encoder_joystick_sensitivity_ * joystick_right_->y()
+                                       + encoder_mouse_sensitivity_ * mouse_velocity_->y();
+                encoder_top_yaw_target_ = std::clamp(
+                    encoder_top_yaw_target_ + yaw_shift, top_yaw_min_angle_, top_yaw_max_angle_);
+            }
+            if (!init_pitch) {
+                const double pitch_shift = -encoder_joystick_sensitivity_ * joystick_right_->x()
+                                         + encoder_mouse_pitch_sensitivity_ * mouse_velocity_->x();
+                encoder_pitch_target_ = std::clamp(
+                    encoder_pitch_target_ + pitch_shift, pitch_min_angle_, pitch_max_angle_);
+            }
         }
 
         // Bottom yaw holds fixed encoder angle; top yaw & pitch track encoder targets precisely.
@@ -308,7 +291,8 @@ private:
     InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
     InputInterface<Eigen::Vector2d> mouse_velocity_;
-    InputInterface<rmcs_msgs::Keyboard> keyboard_;
+    InputInterface<rmcs_msgs::PriorityMode> priority_mode_;
+    InputInterface<rmcs_msgs::GimbalMode> gimbal_mode_;
 
     InputInterface<Tf> tf_;
 
@@ -319,13 +303,8 @@ private:
     InputInterface<double> gimbal_yaw_velocity_imu_, gimbal_pitch_velocity_imu_;
     InputInterface<double> chassis_yaw_velocity_imu_;
 
-    rmcs_msgs::Keyboard last_keyboard_ = rmcs_msgs::Keyboard::zero();
-    rmcs_msgs::Switch last_switch_left_ = rmcs_msgs::Switch::UNKNOWN;
-    rmcs_msgs::Switch last_switch_right_ = rmcs_msgs::Switch::UNKNOWN;
-    rmcs_msgs::GimbalMode gimbal_mode_state_ = rmcs_msgs::GimbalMode::IMU;
     rmcs_msgs::GimbalMode last_gimbal_mode_ = rmcs_msgs::GimbalMode::IMU;
 
-    OutputInterface<rmcs_msgs::GimbalMode> gimbal_mode_;
     OutputInterface<double> yaw_angle_, yaw_velocity_;
     OutputInterface<double> yaw_angle_error_, pitch_angle_error_;
     OutputInterface<double> top_yaw_control_torque_;

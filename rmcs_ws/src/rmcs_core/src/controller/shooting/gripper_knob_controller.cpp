@@ -1,70 +1,81 @@
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
-#include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
 #include <rmcs_executor/component.hpp>
+#include <rmcs_msgs/gripper_mode.hpp>
 #include <rmcs_msgs/switch.hpp>
+#include <rmcs_utility/rclcpp/node_mixin.hpp>
 
 namespace rmcs_core::controller::shooting {
 
-// 右拨杆 DOWN 时：旋钮上拨一下以 close_torque 开环合拢，下拨一下以 open_torque 开环张开
-// 堵转后力矩归零，等待下一次拨动
 class GripperKnobController
     : public rmcs_executor::Component
-    , public rclcpp::Node {
+    , public rclcpp::Node
+    , public rmcs_utility::NodeMixin {
 public:
     GripperKnobController()
-        : Node(
-              get_component_name(),
-              rclcpp::NodeOptions{}.automatically_declare_parameters_from_overrides(true))
-        , close_torque_(get_parameter("close_torque").as_double())
-        , open_torque_(get_parameter("open_torque").as_double())
-        , stall_angle_(get_parameter("stall_angle").as_double())
-        , stall_ticks_(get_parameter("stall_ticks").as_int())
-        , knob_deadzone_(get_parameter("knob_deadzone").as_double()) {
-
-        register_input("/shooting/gripper_motor/angle", angle_);
+        : Node{get_component_name(), node::options()} {
+        register_input("/remote/switch/left", switch_left_);
         register_input("/remote/switch/right", switch_right_);
-        register_input("/remote/rotary_knob", knob_);
+        register_input("/shooting/gripper/angle", angle_);
+        register_input("/shooting/gripper_mode", gripper_mode_);
 
-        register_output("/shooting/gripper_motor/control_torque", control_torque_, 0.0);
+        register_output("/shooting/gripper/control_torque", control_torque_, 0.0);
     }
 
     void update() override {
-        if (*switch_right_ != rmcs_msgs::Switch::DOWN) {
-            last_knob_ = Knob::Unknown;
-            torque_ = 0.0;
-        } else {
-            // 只在旋钮离开中位的那一刻触发，刚进入夹爪模式时旋钮不在中位也不会误触发
-            const auto knob = read_knob();
-            if (last_knob_ == Knob::Middle && knob != Knob::Middle) {
-                const bool closing = knob == Knob::Up;
-                RCLCPP_INFO(get_logger(), "gripper %s", closing ? "closing" : "opening");
-                start(closing ? close_torque_ : open_torque_);
+        using namespace rmcs_msgs;
+
+        const auto switch_right = *switch_right_;
+        const auto switch_left = *switch_left_;
+
+        do {
+            if (!initial_check_done_) {
+                reset_all_controls();
+                if (switch_left == Switch::DOWN && switch_right == Switch::DOWN) {
+                    initial_check_done_ = true;
+                }
+                break;
             }
-            last_knob_ = knob;
+
+            if (switch_left == Switch::UNKNOWN || switch_right == Switch::UNKNOWN) {
+                initial_check_done_ = false;
+                reset_all_controls();
+                break;
+            }
+
+            if (switch_left == Switch::DOWN && switch_right == Switch::DOWN) {
+                reset_all_controls();
+                break;
+            }
+
+            const auto mode = *gripper_mode_;
+            if (!last_gripper_mode_.has_value()) {
+                last_gripper_mode_ = mode;
+            } else if (mode != *last_gripper_mode_) {
+                const bool closing = (mode == GripperMode::Close);
+                node::info("gripper {}", closing ? "closing" : "opening");
+                start(closing ? close_torque_ : open_torque_);
+                last_gripper_mode_ = mode;
+            }
 
             if (torque_ != 0.0 && stalled()) {
-                RCLCPP_INFO(get_logger(), "gripper stalled, torque released");
+                node::info("gripper stalled, torque released");
                 torque_ = 0.0;
             }
-        }
 
-        *control_torque_ = torque_;
+            *control_torque_ = torque_;
+        } while (false);
     }
 
 private:
-    enum class Knob { Unknown, Up, Middle, Down };
-
-    // 与上游 Dr16 / RemoteControl 的符号约定一致：负值 = 上拨，正值 = 下拨
-    // 用模拟量判中位：旋钮静止位置往往有偏移，量化成开关会一直读成一个方向
-    Knob read_knob() const {
-        if (*knob_ < -knob_deadzone_)
-            return Knob::Up;
-        if (*knob_ > knob_deadzone_)
-            return Knob::Down;
-        return Knob::Middle;
+    void reset_all_controls() {
+        last_gripper_mode_.reset();
+        torque_ = 0.0;
+        stall_count_ = 0;
+        *control_torque_ = 0.0;
     }
 
     void start(double torque) {
@@ -84,20 +95,21 @@ private:
         return ++stall_count_ >= stall_ticks_;
     }
 
-    const double close_torque_;
-    const double open_torque_;
-    const double stall_angle_;
-    const int64_t stall_ticks_;
-    const double knob_deadzone_;
+    const double close_torque_{node::param_or("close_torque", 0.15)};
+    const double open_torque_{node::param_or("open_torque", -0.15)};
+    const double stall_angle_{node::param_or("stall_angle", 0.3)};
+    const int64_t stall_ticks_{node::param_or("stall_ticks", int64_t{250})};
 
-    Knob last_knob_ = Knob::Unknown;
+    bool initial_check_done_ = false;
+    std::optional<rmcs_msgs::GripperMode> last_gripper_mode_;
     double torque_ = 0.0;
     double progress_angle_ = 0.0;
     int64_t stall_count_ = 0;
 
-    InputInterface<double> angle_;
+    InputInterface<rmcs_msgs::Switch> switch_left_;
     InputInterface<rmcs_msgs::Switch> switch_right_;
-    InputInterface<double> knob_;
+    InputInterface<double> angle_;
+    InputInterface<rmcs_msgs::GripperMode> gripper_mode_;
 
     OutputInterface<double> control_torque_;
 };
