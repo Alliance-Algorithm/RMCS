@@ -106,13 +106,13 @@ struct JointReferenceRecoveryFeedback {
 };
 
 struct RecoveryCaptureLimits {
-    double tilt = 6.5 * std::numbers::pi / 180.0;
-    double leg_error = .35;
-    double leg_velocity = 3.2;
-    double wheel_velocity = 7.0;
-    double gyro = 1.0;
-    double upright_gyro = 1.0;
-    double upright_tilt = 6.0 * std::numbers::pi / 180.0;
+    double tilt = 12.0 * std::numbers::pi / 180.0;
+    double leg_error = 0.50;
+    double leg_velocity = 4.5;
+    double wheel_velocity = 15.0;
+    double gyro = 2.5;
+    double upright_gyro = 2.0;
+    double upright_tilt = 10.0 * std::numbers::pi / 180.0;
     double min_height = 0.25;
     double max_height = std::numeric_limits<double>::infinity();
     std::array<double, 2> hinge_min{

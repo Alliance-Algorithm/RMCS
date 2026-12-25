@@ -904,14 +904,14 @@ void JointReferenceRecoveryController::update_transitions_(
         && (route_ == JointReferenceRecoveryRoute::kPlant
             || (push_off_required_ && route_ == JointReferenceRecoveryRoute::kUpright))
         && planting
-        && leg_split < 0.30f
+        && leg_split < 0.45f
         && (!push_off_required_ || (remaining < 0.15f && measured_error < 0.25f))
         && feedback.support && height > 0.22f && tilt < radians(40.0) && gyro.norm() < 8.0f;
     // Escape squatted-upright deadlock (e.g. V24 [18]): when already upright and aligned on the
     // insertion_fold stop, push up to standing height even if tucked height is 0.18-0.22 m.
     const bool upright_squat_escape =
         config_.dynamic_takeover && push_off_required_ && planting && !plant_capture
-        && remaining < 0.15f && measured_error < 0.25f && leg_split < 0.30f
+        && remaining < 0.15f && measured_error < 0.25f && leg_split < 0.45f
         && tilt < radians(18.0) && gyro.norm() < 2.0f && phase_reached_(step, 0.20);
     if (plant_capture || upright_squat_escape) {
         if (push_off_required_)
@@ -960,7 +960,7 @@ void JointReferenceRecoveryController::update_transitions_(
     plant_ticks_ = planting && feedback.support ? plant_ticks_ + 1 : 0;
     durations_.plant = planting && feedback.support ? durations_.plant + dt : 0.0;
     const bool plant_aligned =
-        (measured_error < 0.30f && leg_split < 0.30f) || phase_reached_(step, 1.5);
+        (measured_error < 0.30f && leg_split < 0.45f) || phase_reached_(step, 1.5);
     const bool planted = !plant_capture && !upright_squat_escape && planting && remaining < 0.15f
                       && plant_aligned && reached_(plant_ticks_, durations_.plant, 0.06);
     if (planted) {
@@ -1026,15 +1026,15 @@ void JointReferenceRecoveryController::update_transitions_(
     // Acquire several actual sensor frames before trusting a cold IMU/filter
     // baseline. This is startup sensing time, not a standing-stability dwell.
     const bool capture_escape =
-        config_.dynamic_takeover && (capturing || preparing) && phase_reached_(step, 0.25)
-        && feedback.support && height > 0.25f && tilt < radians(12.0) && gyro.norm() < 3.0f
-        && leg_split < 0.30f && dq.tail<2>().cwiseAbs().maxCoeff() < 25.0f;
+        config_.dynamic_takeover && (capturing || preparing) && phase_reached_(step, 0.20)
+        && feedback.support && height > 0.22f && tilt < radians(16.0) && gyro.norm() < 4.0f
+        && leg_split < 0.60f && dq.tail<2>().cwiseAbs().maxCoeff() < 25.0f;
     const bool handover_phase_allowed =
         phase_ < JointReferenceRecoveryPhase::kBlend
         && phase_ != JointReferenceRecoveryPhase::kFold
         && !(push_off_required_ && phase_ == JointReferenceRecoveryPhase::kPlant);
     const bool captured_for_rl =
-        !plant_capture && enabled_ && handover_phase_allowed && leg_split < 0.30f
+        !plant_capture && enabled_ && handover_phase_allowed && leg_split < 0.60f
         && reached_(age_ticks_, durations_.age, 0.06) && config_.dynamic_takeover
         && ((feedback.rl_capture_ready && feedback.support) || capture_escape);
     if (captured_for_rl
