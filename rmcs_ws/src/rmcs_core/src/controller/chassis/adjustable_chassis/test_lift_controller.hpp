@@ -30,12 +30,12 @@ public:
     };
 
     struct Config {
-        Angles down_directions{}; // 伸出方向为 +1 或 -1，0 禁用该轴
+        Angles down_directions{};  // 伸出方向为 +1 或 -1，0 禁用该轴
         double max_extension_angle = 0.0;
         double homing_step = 0.3;
         double stall_speed = 0.05; // rad/s
         double stall_torque = 8.0; // N·m
-        double stall_time = 0.2; // s
+        double stall_time = 0.2;   // s
         double position_tolerance = 0.3;
     };
 
@@ -50,7 +50,7 @@ public:
         bool homing_complete = false;
     };
 
-    //初始化检查
+    // 初始化检查
     explicit ClimberController(const Config& config)
         : config_(config) {
         for (double direction : config_.down_directions) {
@@ -60,9 +60,10 @@ public:
                 enabled_ = true;
         }
         const auto positive = [](double value) { return std::isfinite(value) && value > 0.0; };
-        if (enabled_ && (!positive(config_.max_extension_angle) || !positive(config_.homing_step)
-                         || !positive(config_.stall_speed) || !positive(config_.stall_torque)
-                         || !positive(config_.stall_time) || !positive(config_.position_tolerance)))
+        if (enabled_
+            && (!positive(config_.max_extension_angle) || !positive(config_.homing_step)
+                || !positive(config_.stall_speed) || !positive(config_.stall_torque)
+                || !positive(config_.stall_time) || !positive(config_.position_tolerance)))
             throw std::invalid_argument("Invalid lift travel or homing parameters");
     }
 
@@ -228,7 +229,7 @@ private:
         // 伸出比例：0 全缩，1 全伸。RAISE_CHASSIS 保持抬升姿态，等待外部切换。
         std::array<double, 4> ratios{};
         switch (state_) {
-        case State::NORMAL_DRIVE: ratios = {0.2, 0.2, 0.2, 0.2}; break;
+        case State::NORMAL_DRIVE: ratios = {0.4, 0.4, 0.4, 0.4}; break;
         case State::PREPARE_LIFT: ratios = {0.0, 0.0, 0.75, 0.75}; break;
         case State::RAISE_CHASSIS: ratios = {0.75, 0.25, 0.75, 0.0}; break;
         case State::RAISE_FRONT_WHEELS: ratios = {0.0, 1.0, 0.0, 0.0}; break;

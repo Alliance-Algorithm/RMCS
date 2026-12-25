@@ -51,10 +51,10 @@ tank:
     board_serial_chassis_board: "AF-69F8-D0D2-1D17-521E-DE0A-A151-BC6F-9B12"
     board_serial_arm_board: "AF-0EDD-1522-6333-E938-B50C-4FCE-5102-52EE"
     board_serial_shooting_board: "AF-D74E-1D8F-17BA-BE04-4A81-6AC2-5143-FEBD"
-    steering_left_front_zero_point: 4469
-    steering_left_back_zero_point: 4432
-    steering_right_back_zero_point: 1750
-    steering_right_front_zero_point: 5176
+    steering_left_front_zero_point: 4566
+    steering_left_back_zero_point: 4502
+    steering_right_back_zero_point: 1682
+    steering_right_front_zero_point: 1012
     joint1_zero_point: 0
     joint2_zero_point: 3199
     joint3_zero_point: 29671

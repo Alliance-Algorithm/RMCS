@@ -2,7 +2,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <format>
 #include <limits>
 #include <memory>
 #include <string>
@@ -21,7 +20,6 @@
 #include <rmcs_msgs/serial_interface.hpp>
 #include <rmcs_msgs/switch.hpp>
 #include <rmcs_utility/ring_buffer.hpp>
-#include <rmcs_utility/thread_config.hpp>
 #include <std_msgs/msg/int32.hpp>
 
 #include "hardware/device/JimiDynamic.hpp"
@@ -37,42 +35,6 @@
 #include "hardware/device/remote_control.hpp"
 
 namespace rmcs_core::hardware {
-
-namespace {
-
-auto make_usb_event_thread_options(const rclcpp::Logger& logger, const char* thread_name) {
-    const rmcs_utility::ThreadConfig rt_config{
-        std::format("name={};policy=fifo;priority=80", thread_name)};
-    const rmcs_utility::ThreadConfig fallback_config{
-        std::format("name={};policy=other;nice=-10", thread_name)};
-    return librmcs::board::bind_advanced_options(
-        [logger, rt_config, fallback_config, thread_name]() noexcept {
-            try {
-                if (const auto result = rt_config.apply_to_current_thread(); result) {
-                    RCLCPP_INFO(
-                        logger, "USB event thread '%s' set to SCHED_FIFO priority 80", thread_name);
-                    return;
-                } else {
-                    RCLCPP_WARN(
-                        logger,
-                        "USB event thread '%s' failed to set SCHED_FIFO (%s), falling back to "
-                        "nice -10",
-                        thread_name, result.error().c_str());
-                }
-
-                if (const auto result = fallback_config.apply_to_current_thread(); result) {
-                    RCLCPP_INFO(
-                        logger, "USB event thread '%s' set to SCHED_OTHER nice -10", thread_name);
-                } else {
-                    RCLCPP_WARN(
-                        logger, "USB event thread '%s' failed to set nice -10 (%s)", thread_name,
-                        result.error().c_str());
-                }
-            } catch (...) {}
-        });
-}
-
-} // namespace
 
 class Tank
     : public rmcs_executor::Component
@@ -251,8 +213,7 @@ private:
             bmi088_.set_coordinate_mapping(
                 [](double x, double y, double z) { return std::make_tuple(+y, -x, +z); });
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_chassis"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
         }
         ~ChassisBoard() final {
             if (!board_)
@@ -273,7 +234,6 @@ private:
             update_motor();
         }
         void command(const device::Dr16& dr16) {
-            const bool bottom_yaw_enabled = dm_enable(dr16);
             auto tx = board_->start_transmit();
 
             for (std::size_t i = 0; i < Spec::kCans.size(); i++) {
@@ -302,7 +262,7 @@ private:
                                  });
             }
 
-            if (bottom_yaw_enabled) {
+            if (dm_enable(dr16, tx)) {
                 tx.can_transmit(
                     Spec::kCans.kCan2,
                     {
@@ -376,7 +336,8 @@ private:
         }
 
     private:
-        bool dm_enable(const device::Dr16& dr16) {
+        template <typename Tx>
+        bool dm_enable(const device::Dr16& dr16, Tx& tx) {
             const auto switch_left = dr16.switch_left();
             const auto switch_right = dr16.switch_right();
 
@@ -387,7 +348,6 @@ private:
                  || switch_right == rmcs_msgs::Switch::UNKNOWN)
                 || (switch_left == rmcs_msgs::Switch::DOWN
                     && switch_right == rmcs_msgs::Switch::DOWN)) {
-                auto tx = board_->start_transmit();
                 tx.can_transmit(
                     Spec::kCans.kCan2,
                     {
@@ -409,7 +369,6 @@ private:
             if (!even)
                 return false;
 
-            auto tx = board_->start_transmit();
             if (enable_step < kClearErrorCount) {
                 tx.can_transmit(
                     Spec::kCans.kCan2,
@@ -529,8 +488,7 @@ private:
             tank_command.register_input("/arm/joint_4/target_theta", joint4_target_theta_);
             tank_command.register_input("/arm/pid_enabled", pid_enabled_, false);
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_arm"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
         }
 
         ~ArmBoard() final {
@@ -805,8 +763,7 @@ private:
             };
             tank.register_output("/referee/serial", referee_serial_, std::move(referee_serial));
 
-            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(
-                *this, serial_filter, make_usb_event_thread_options(get_logger(), "usb_shooting"));
+            board_ = std::make_unique<librmcs::board::RmcsBoardLite>(*this, serial_filter);
             // 临时屏蔽以排查射击板下行满问题（当前 use_hardware_sync: false）
             // auto tx = board_->start_transmit();
             // tx.uart_config(Spec::kUarts.kUart0, {.baudrate = 115200});
