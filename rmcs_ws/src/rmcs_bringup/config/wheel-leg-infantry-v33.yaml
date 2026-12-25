@@ -105,8 +105,8 @@ wheel_leg_controller:
     auto_jump_delay_s: 0.435
     auto_jump_distance_m: 0.165
     auto_jump_min_vx: 1.15
-    # Impact-triggered 20 cm 3-stage step-up (default false in C++):
-    # PUSH_TORSO -> LIFT_BACK_UP (above step) -> RETRACT_TO_COM (body-frame straight line) -> RL
+    # Impact-triggered 20 cm step-up (default false in C++):
+    # PUSH_TORSO -> LIFT_BACK_UP -> FOLD_HORIZONTAL -> SWING_TO_COM -> recovery (PLANT/THRUST/CAPTURE) -> RL
     step_up_enabled: true
     step_up_height_m: 0.20
     step_up_gas_ff_gain: 0.95

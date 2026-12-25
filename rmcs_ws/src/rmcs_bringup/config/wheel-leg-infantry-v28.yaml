@@ -99,8 +99,8 @@ rl_bridge:
 wheel_leg_controller:
   ros__parameters:
     jump_requests_enabled: true
-    # Impact-triggered 20 cm 3-stage step-up (default false in C++):
-    # PUSH_TORSO -> LIFT_BACK_UP (above step) -> RETRACT_TO_COM (body-frame straight line) -> RL
+    # Impact-triggered 20 cm step-up (default false in C++):
+    # PUSH_TORSO -> LIFT_BACK_UP -> FOLD_HORIZONTAL -> SWING_TO_COM -> recovery (PLANT/THRUST/CAPTURE) -> RL
     step_up_enabled: true
     step_up_height_m: 0.20
     step_up_gas_ff_gain: 0.95

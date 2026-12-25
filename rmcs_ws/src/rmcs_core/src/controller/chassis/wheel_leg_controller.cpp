@@ -289,6 +289,7 @@ private:
 
     void reset() {
         recovery_started_ = false;
+        recovery_start_rear_plant_ = false;
         support_observer_.reset();
         recovery_.reset(wheel_leg::JointReferenceRecoveryVector6::Zero(), false);
         *recovery_phase_ = *recovery_fault_ = *recovery_blockers_ = 0;
@@ -655,13 +656,20 @@ private:
             Eigen::Map<const wheel_leg::JointReferenceRecoveryVector6>{velocity_->data()},
             *gravity_, *gyro_, *acceleration_,
             recovery_started_ ? recovery_.command().phase
-                              : wheel_leg::JointReferenceRecoveryPhase::kSelect);
+            : recovery_start_rear_plant_
+                ? wheel_leg::JointReferenceRecoveryPhase::kPlant
+                : wheel_leg::JointReferenceRecoveryPhase::kSelect);
         if (!feedback.q.allFinite()) {
             fail("invalid recovery geometry or feedback");
             return;
         }
         if (!recovery_started_) {
-            recovery_.reset(feedback.q);
+            if (recovery_start_rear_plant_) {
+                recovery_.reset_from_rear_fold(feedback.q);
+                recovery_start_rear_plant_ = false;
+            } else {
+                recovery_.reset(feedback.q);
+            }
             recovery_started_ = true;
         }
         auto capture_limits = wheel_leg::RecoveryCaptureLimits{};
@@ -740,22 +748,24 @@ private:
         *step_up_phase_ = static_cast<int>(step_up_.phase());
         if (done) {
             node::info(
-                "Step-up complete; handing directly to RL at minimum height ({:.3f} m)",
-                wheel_leg::jump_policy::kHeightMin);
+                "Step-up retract complete; entering rear-fold recovery standup ({:.3f} m)",
+                wheel_leg::jump_policy::kStandingHeight);
             support_observer_.reset();
             recovery_.reset(wheel_leg::JointReferenceRecoveryVector6::Zero(), false);
             recovery_started_ = false;
+            recovery_start_rear_plant_ = true;
             *recovery_phase_ = *recovery_fault_ = *recovery_blockers_ = 0;
             *recovery_capture_ready_ = false;
             *recovery_reversals_ = 0;
             *recovery_direction_ = 0.;
             *recovery_yaw_active_ = false;
             policy_command_->setZero();
-            *policy_height_ = wheel_leg::jump_policy::kHeightMin;
+            *policy_height_ = wheel_leg::jump_policy::kStandingHeight;
             ++*step_up_complete_count_;
-            *state_ = static_cast<int>(State::kRunning);
+            *state_ = static_cast<int>(State::kRecovering);
             last_command_tick_.reset();
             *action_applied_ = false;
+            update_recovery();
             return true;
         }
         if (step_up_.phase() != prev_phase) {
@@ -858,6 +868,7 @@ private:
     wheel_leg::ClosedChainSupportObserver support_observer_{
         wheel_leg::recovery_leg_geometry(), .005};
     bool recovery_started_ = false;
+    bool recovery_start_rear_plant_ = false;
     std::optional<std::size_t> last_yaw_warning_;
     std::optional<std::size_t> waiting_since_tick_, last_ready_warning_;
     double moving_jump_vx_max_ = wheel_leg::jump_policy::kMovingVxMax;

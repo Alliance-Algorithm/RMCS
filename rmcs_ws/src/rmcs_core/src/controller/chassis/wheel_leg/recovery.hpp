@@ -168,6 +168,9 @@ public:
     void reset(
         const JointReferenceRecoveryVector6& q, bool active = true,
         double initial_release_seconds = 0.0);
+    // Enter the rear-leg recovery second half (PLANT -> THRUST -> CAPTURE -> RL)
+    // directly from a folded upright stance (e.g. after StepUpController retract).
+    void reset_from_rear_fold(const JointReferenceRecoveryVector6& q);
     // Advance once at the configured period. Sensor freshness, drive readiness,
     // geometry guards and support probing stay with the caller.
     const JointReferenceRecoveryCommand& update(const JointReferenceRecoveryFeedback& feedback);

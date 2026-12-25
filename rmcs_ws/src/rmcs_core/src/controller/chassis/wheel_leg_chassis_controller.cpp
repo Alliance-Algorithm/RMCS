@@ -242,12 +242,12 @@ private:
         *control_height_ = std::clamp(height, height_min_, height_max_);
     }
 
-    // Sync operator height to the tucked post-step-up floor so dialing higher responds immediately.
+    // Sync operator height to nominal standing height to match rear-fold recovery standup.
     void sync_height_after_step_up() {
         if (!armed_)
             return;
-        *control_height_ = height_min_;
-        height_preset_ = -1;
+        *control_height_ = nominal_height_;
+        height_preset_ = 0;
     }
 
     double channel(double value) const {

@@ -17,7 +17,7 @@ namespace rmcs_core::controller::chassis::wheel_leg {
 // Impact-triggered step-up controller.
 // Phases: kPushTorso (vault chassis onto step) -> kLiftBackUp (lift extended leg above step)
 // -> kFoldHorizontal (fold knee clear of edge) -> kSwingToCom (place wheels under CoM and
-// hand off to RL at minimum height).
+// hand off to rear-fold recovery standup before RL).
 class StepUpController {
 public:
     enum class Phase : int {
@@ -181,7 +181,7 @@ public:
     }
 
     // Runs one deterministic PD control tick (200 Hz).
-    // Returns true when the step-up sequence has finished and RL should resume at kHeightMin.
+    // Returns true when the step-up retract sequence has finished and rear-fold recovery should stand up.
     bool update(
         double dt, const JointVector& q, const JointVector& dq, const Eigen::Vector3d& gravity,
         double gimbal_yaw_rad, JointVector& torque_out) {

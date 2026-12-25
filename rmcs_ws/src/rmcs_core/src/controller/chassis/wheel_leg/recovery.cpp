@@ -253,6 +253,34 @@ void JointReferenceRecoveryController::reset(
     publish_();
 }
 
+void JointReferenceRecoveryController::reset_from_rear_fold(
+    const JointReferenceRecoveryVector6& q) {
+    if (!q.allFinite())
+        throw std::invalid_argument(
+            "Joint reference recovery rear-fold reset requires finite angles");
+    membership_ = true;
+    initial_release_seconds_ = 0.0;
+    elapsed_ticks_ = 0;
+    elapsed_seconds_ = 0.0;
+    release_finished_ = true;
+    reset_fsm_(q.cast<float>(), true);
+    route_ = JointReferenceRecoveryRoute::kUpright;
+    push_off_required_ = true;
+    grounded_start_ = true;
+    both_legs_rear_ = true;
+    both_legs_front_ = false;
+    const Vector4f reference = targets_.head<4>();
+    Vector4f delta = paired_delta_(config_.insertion_fold.cast<float>(), reference);
+    for (int hip : {0, 2}) {
+        const float axis = static_cast<float>(config_.root_axis_signs[hip]);
+        if (delta.segment<2>(hip).mean() * axis > kPi - radians(20.0))
+            delta.segment<2>(hip).array() -= kTau / axis;
+    }
+    insert_anchor_ = reference + delta;
+    enter_(JointReferenceRecoveryPhase::kPlant);
+    publish_();
+}
+
 JointReferenceRecoveryController::Vector4f JointReferenceRecoveryController::paired_delta_(
     const Vector4f& goal, const Vector4f& reference) {
     Vector4f difference = goal - reference;
