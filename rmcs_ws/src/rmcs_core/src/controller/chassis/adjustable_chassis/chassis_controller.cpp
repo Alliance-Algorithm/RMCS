@@ -215,6 +215,7 @@ private:
             spin_stuck_count_ = 0;
             return;
         }
+    }
 
         if (mode != ChassisMode::SPIN || !chassis_yaw_velocity_imu_.ready()) {
             spin_stuck_count_ = 0;

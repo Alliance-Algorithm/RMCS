@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <format>
 #include <limits>
 #include <memory>
 #include <string>
@@ -20,6 +21,7 @@
 #include <rmcs_msgs/serial_interface.hpp>
 #include <rmcs_msgs/switch.hpp>
 #include <rmcs_utility/ring_buffer.hpp>
+#include <rmcs_utility/thread_config.hpp>
 #include <std_msgs/msg/int32.hpp>
 
 #include "hardware/device/JimiDynamic.hpp"
@@ -35,6 +37,42 @@
 #include "hardware/device/remote_control.hpp"
 
 namespace rmcs_core::hardware {
+
+namespace {
+
+auto make_usb_event_thread_options(const rclcpp::Logger& logger, const char* thread_name) {
+    const rmcs_utility::ThreadConfig rt_config{
+        std::format("name={};policy=fifo;priority=80", thread_name)};
+    const rmcs_utility::ThreadConfig fallback_config{
+        std::format("name={};policy=other;nice=-10", thread_name)};
+    return librmcs::board::bind_advanced_options(
+        [logger, rt_config, fallback_config, thread_name]() noexcept {
+            try {
+                if (const auto result = rt_config.apply_to_current_thread(); result) {
+                    RCLCPP_INFO(
+                        logger, "USB event thread '%s' set to SCHED_FIFO priority 80", thread_name);
+                    return;
+                } else {
+                    RCLCPP_WARN(
+                        logger,
+                        "USB event thread '%s' failed to set SCHED_FIFO (%s), falling back to "
+                        "nice -10",
+                        thread_name, result.error().c_str());
+                }
+
+                if (const auto result = fallback_config.apply_to_current_thread(); result) {
+                    RCLCPP_INFO(
+                        logger, "USB event thread '%s' set to SCHED_OTHER nice -10", thread_name);
+                } else {
+                    RCLCPP_WARN(
+                        logger, "USB event thread '%s' failed to set nice -10 (%s)", thread_name,
+                        result.error().c_str());
+                }
+            } catch (...) {}
+        });
+}
+
+} // namespace
 
 class Tank
     : public rmcs_executor::Component
@@ -466,6 +504,10 @@ private:
                 Encoder::Config{Encoder::Type::kKTH7823}
                     .set_encoder_zero_point(zero_point("joint2_zero_point"))
                     .set_reversed());
+
+            top_yaw_.configure(
+                LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(
+                    zero_point("top_yaw_zero_point")));
 
             top_yaw_.configure(
                 LkMotor::Config{LkMotor::Type::kMG5010Ei10}.set_encoder_zero_point(

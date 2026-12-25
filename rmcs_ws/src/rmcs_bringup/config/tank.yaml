@@ -67,6 +67,7 @@ tank:
     pitch_zero_point: 28339
     top_yaw_zero_point: 4593
     bottom_yaw_zero_point: 25148
+
     imu_rpy: [0.0, 0.0, 3.1415926]
 
     # 切换到 MIT 模式后需在此调整 PID 参数
@@ -268,6 +269,44 @@ gripper_knob:
     open_torque: -0.15
     stall_angle: 0.3
     stall_ticks: 250
+
+tank_gimbal_controller:
+  ros__parameters:
+    top_yaw_min_angle: -0.97
+    top_yaw_max_angle: 0.498
+    pitch_min_angle: -0.42
+    pitch_max_angle: 0.22
+    encoder_bottom_yaw_target_angle: 0.0
+
+    imu_joystick_sensitivity: 0.006
+    imu_mouse_sensitivity: 0.5
+    encoder_joystick_sensitivity: 0.00012
+    encoder_mouse_sensitivity: 0.057
+    encoder_mouse_pitch_sensitivity: 0.0475
+
+    pitch_angle_kp: 15.0
+    pitch_angle_ki: 0.0
+    pitch_angle_kd: 0.0
+
+    pitch_velocity_kp: 6.0
+    pitch_velocity_ki: 0.0
+    pitch_velocity_kd: 0.0
+
+    top_yaw_angle_kp: 35.0
+    top_yaw_angle_ki: 0.0
+    top_yaw_angle_kd: 0.0
+
+    top_yaw_velocity_kp: 0.6
+    top_yaw_velocity_ki: 0.0
+    top_yaw_velocity_kd: 0.0
+
+    bottom_yaw_angle_kp: 15.0
+    bottom_yaw_angle_ki: 0.0
+    bottom_yaw_angle_kd: 1.0
+
+    bottom_yaw_velocity_kp: 0.6
+    bottom_yaw_velocity_ki: 0.0
+    bottom_yaw_velocity_kd: 0.0
 
 tank_gimbal_controller:
   ros__parameters:
