@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -18,6 +21,7 @@
 #include <rmcs_executor/component.hpp>
 
 #include "hardware/device/can_packet.hpp"
+#include "hardware/device/lk_motor_drive.hpp"
 
 namespace rmcs_core::hardware::device {
 
@@ -153,14 +157,79 @@ public:
             return;
 
         const CanPacket8 can_packet{can_data};
+        const auto command = std::to_integer<uint8_t>(can_data[0]);
+        if (command == 0x9A || command == 0x9B) {
+            const auto received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         LkMotorDriveScheduler::Clock::now().time_since_epoch())
+                                         .count();
+            const std::lock_guard lock{status1_mutex_};
+            status1_packet_.store(can_packet, std::memory_order_relaxed);
+            status1_received_ns_.store(received_ns, std::memory_order_release);
+        } else if (command == 0x9C || (command >= 0xA0 && command <= 0xA8)) {
+            // Status 1 (0x9A/0x9B) carries no encoder/velocity fields, keep it out of status 2.
+            can_packet_.store(can_packet, std::memory_order::relaxed);
+        }
+    }
+
+    struct Status1 {
+        uint8_t command = 0;
+        int8_t temperature = 0;
+        int16_t voltage_centivolt = 0;
+        int16_t current_centiamp = 0;
+        uint8_t motor_state = 0x10;
+        uint8_t error_state = 0;
+    };
+
+    static std::optional<Status1> parse_status1(std::span<const std::byte> can_data) {
+        if (can_data.size() != 8) [[unlikely]]
+            return std::nullopt;
+
         const struct [[gnu::packed]] {
             uint8_t command;
-            uint8_t placeholder[7];
-        } feedback alignas(CanPacket8) = std::bit_cast<decltype(feedback)>(can_packet);
+            int8_t temperature;
+            int16_t voltage_centivolt;
+            int16_t current_centiamp;
+            uint8_t motor_state;
+            uint8_t error_state;
+        } feedback alignas(CanPacket8) = std::bit_cast<decltype(feedback)>(CanPacket8{can_data});
+        if (feedback.command != 0x9A && feedback.command != 0x9B)
+            return std::nullopt;
 
-        // Exclude non-motor status messages
-        if ((feedback.command & 0xF0) != 0x80)
-            can_packet_.store(can_packet, std::memory_order::relaxed);
+        return Status1{feedback.command,          feedback.temperature, feedback.voltage_centivolt,
+                       feedback.current_centiamp, feedback.motor_state, feedback.error_state};
+    }
+
+    std::pair<Status1, std::int64_t> status1_snapshot() const {
+        const std::lock_guard lock{status1_mutex_};
+        auto packet = status1_packet_.load(std::memory_order_relaxed);
+        const auto received_ns = status1_received_ns_.load(std::memory_order_acquire);
+        return {parse_status1(packet.as_bytes()).value_or(Status1{}), received_ns};
+    }
+
+    Status1 status1() const { return status1_snapshot().first; }
+
+    bool has_status1() const {
+        return status1_received_ns_.load(std::memory_order_acquire) > 0;
+    }
+
+    LkMotorDriveScheduler::Phase drive_phase() const {
+        return drive_phase_.load(std::memory_order_relaxed);
+    }
+
+    /// @brief 推进 LK 驱动状态机（清错 -> 启动 -> 运行），返回本周期动作。
+    LkMotorDriveScheduler::Action next_drive_action(
+        bool requested,
+        LkMotorDriveScheduler::Clock::time_point now = LkMotorDriveScheduler::Clock::now()) {
+        const auto [status, received_ns] = status1_snapshot();
+        const LkMotorDriveScheduler::Feedback feedback{
+            .valid = received_ns > 0,
+            .motor_state = status.motor_state,
+            .error_state = status.error_state,
+            .received_at =
+                LkMotorDriveScheduler::Clock::time_point{std::chrono::nanoseconds{received_ns}}};
+        const auto action = drive_scheduler_.next(requested, feedback, now);
+        drive_phase_.store(drive_scheduler_.phase(), std::memory_order_relaxed);
+        return action;
     }
 
     void update_status() {
@@ -199,7 +268,7 @@ public:
             angle_ =
                 status_angle_to_angle_coefficient_ * static_cast<double>(multi_turn_encoder_count_);
         }
-        last_raw_angle_ = raw_angle;
+        last_raw_angle_.store(raw_angle, std::memory_order_relaxed);
 
         // Velocity unit: rad/s
         velocity_ =
@@ -217,11 +286,13 @@ public:
 
     int64_t calibrate_zero_point() {
         multi_turn_encoder_count_ = 0;
-        encoder_zero_point_ = last_raw_angle_;
+        encoder_zero_point_ = last_raw_angle_.load(std::memory_order_relaxed);
         return encoder_zero_point_;
     }
 
-    int64_t last_raw_angle() const { return last_raw_angle_; }
+    int64_t last_raw_angle() const {
+        return static_cast<int64_t>(last_raw_angle_.load(std::memory_order_relaxed));
+    }
 
     double angle() const { return angle_; }
     double velocity() const { return velocity_; }
@@ -277,6 +348,24 @@ public:
             uint8_t placeholder[7]{};
         } request alignas(CanPacket8){};
         return std::bit_cast<CanPacket8>(request);
+    }
+
+    /// @brief 轮询状态 1（0x9A 回复含电机状态与锁存错误码）。
+    constexpr static CanPacket8 generate_error_status_request() {
+        const struct [[gnu::packed]] {
+            uint8_t id = 0x9A;
+            uint8_t placeholder[7]{};
+        } request alignas(CanPacket8){};
+        return std::bit_cast<CanPacket8>(request);
+    }
+
+    /// @brief 清除驱动锁存错误（0x9B 回复状态 1）。
+    constexpr static CanPacket8 generate_clear_error_command() {
+        const struct [[gnu::packed]] {
+            uint8_t id = 0x9B;
+            uint8_t placeholder[7]{};
+        } command alignas(CanPacket8){};
+        return std::bit_cast<CanPacket8>(command);
     }
 
     /// @brief The host sends this command to control the motor's torque current output.
@@ -541,16 +630,22 @@ private:
     double torque_to_command_current_coefficient_;
 
     // Status
-    std::atomic<CanPacket8> can_packet_;
+    std::atomic<CanPacket8> can_packet_{CanPacket8{uint64_t{0}}};
+    mutable std::mutex status1_mutex_;
+    std::atomic<CanPacket8> status1_packet_{CanPacket8{uint64_t{0}}};
+    std::atomic<int64_t> status1_received_ns_{0};
+
+    LkMotorDriveScheduler drive_scheduler_;
+    std::atomic<LkMotorDriveScheduler::Phase> drive_phase_{LkMotorDriveScheduler::Phase::kDisabled};
 
     int64_t multi_turn_encoder_count_ = 0;
-    int last_raw_angle_ = 0;
+    std::atomic<int> last_raw_angle_{0};
 
-    double angle_;
-    double torque_;
-    double velocity_;
-    double max_torque_;
-    double temperature_;
+    double angle_ = 0.0;
+    double torque_ = 0.0;
+    double velocity_ = 0.0;
+    double max_torque_ = 0.0;
+    double temperature_ = 0.0;
 
     rmcs_executor::Component::OutputInterface<double> angle_output_;
     rmcs_executor::Component::OutputInterface<int64_t> raw_angle_output_;

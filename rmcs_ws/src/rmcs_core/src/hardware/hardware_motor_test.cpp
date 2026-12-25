@@ -1,16 +1,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <eigen3/Eigen/Dense>
@@ -28,6 +31,7 @@
 #include "hardware/device/dji_motor.hpp"
 #include "hardware/device/dm_motor.hpp"
 #include "hardware/device/lk_motor.hpp"
+#include "hardware/device/lk_motor_drive.hpp"
 
 namespace rmcs_core::hardware {
 
@@ -35,7 +39,12 @@ namespace {
 
 enum class MotorFamily : std::uint8_t {
     kDm8009,
-    kLk4010i10,
+    kLk5010Ei10,
+    kLk4010Ei10,
+    kLk6012Ei8,
+    kLk4005Ei10,
+    kLk5010Ei36,
+    kLkMhf7015,
     kGm6020,
     kM3508,
 };
@@ -50,22 +59,86 @@ const char* can_name(int index) {
     }
 }
 
-// 从 yaml 里解析的家族名转枚举；返回 false 表示未知类型。
+bool is_lk_family(MotorFamily family) {
+    switch (family) {
+    case MotorFamily::kLk5010Ei10:
+    case MotorFamily::kLk4010Ei10:
+    case MotorFamily::kLk6012Ei8:
+    case MotorFamily::kLk4005Ei10:
+    case MotorFamily::kLk5010Ei36:
+    case MotorFamily::kLkMhf7015: return true;
+    default: return false;
+    }
+}
+
+const char* lk_family_name(MotorFamily family) {
+    switch (family) {
+    case MotorFamily::kLk5010Ei10: return "LK5010i10";
+    case MotorFamily::kLk4010Ei10: return "LK4010i10";
+    case MotorFamily::kLk6012Ei8: return "LK6012i8";
+    case MotorFamily::kLk4005Ei10: return "LK4005i10";
+    case MotorFamily::kLk5010Ei36: return "LK5010i36";
+    case MotorFamily::kLkMhf7015: return "LKMHF7015";
+    default: return "LK?";
+    }
+}
+
+device::LkMotor::Type lk_motor_type(MotorFamily family) {
+    switch (family) {
+    case MotorFamily::kLk5010Ei10: return device::LkMotor::Type::kMG5010Ei10;
+    case MotorFamily::kLk4010Ei10: return device::LkMotor::Type::kMG4010Ei10;
+    case MotorFamily::kLk6012Ei8: return device::LkMotor::Type::kMG6012Ei8;
+    case MotorFamily::kLk4005Ei10: return device::LkMotor::Type::kMG4005Ei10;
+    case MotorFamily::kLk5010Ei36: return device::LkMotor::Type::kMG5010Ei36;
+    case MotorFamily::kLkMhf7015: return device::LkMotor::Type::kMHF7015;
+    default: std::unreachable();
+    }
+}
+
+// 将 yaml 里的型号名统一成大写、去掉分隔符后匹配；支持 5010i36 / LK5010i36 / MG5010Ei36 等写法。
 bool family_from_name(std::string_view name, MotorFamily& out) {
-    if (name == "DM8009") {
+    std::string key;
+    key.reserve(name.size());
+    for (char c : name) {
+        if (c == '-' || c == '_' || c == ' ' || c == '\t')
+            continue;
+        key.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+
+    if (key == "DM8009") {
         out = MotorFamily::kDm8009;
         return true;
     }
-    if (name == "LK4010i10" || name == "LK") {
-        out = MotorFamily::kLk4010i10;
-        return true;
-    }
-    if (name == "GM6020") {
+    if (key == "GM6020") {
         out = MotorFamily::kGm6020;
         return true;
     }
-    if (name == "M3508") {
+    if (key == "M3508") {
         out = MotorFamily::kM3508;
+        return true;
+    }
+    if (key == "LK" || key == "LK4010I10" || key == "MG4010EI10" || key == "4010I10") {
+        out = MotorFamily::kLk4010Ei10;
+        return true;
+    }
+    if (key == "LK5010I10" || key == "MG5010EI10" || key == "5010I10") {
+        out = MotorFamily::kLk5010Ei10;
+        return true;
+    }
+    if (key == "LK6012I8" || key == "MG6012EI8" || key == "6012I8") {
+        out = MotorFamily::kLk6012Ei8;
+        return true;
+    }
+    if (key == "LK4005I10" || key == "MG4005EI10" || key == "4005I10") {
+        out = MotorFamily::kLk4005Ei10;
+        return true;
+    }
+    if (key == "LK5010I36" || key == "MG5010EI36" || key == "5010I36") {
+        out = MotorFamily::kLk5010Ei36;
+        return true;
+    }
+    if (key == "LKMHF7015" || key == "MHF7015") {
+        out = MotorFamily::kLkMhf7015;
         return true;
     }
     return false;
@@ -95,6 +168,16 @@ public:
         (void)velocity;
         (void)torque_limit;
         return torque_command(0.0);
+    }
+
+    /// 是否由后端维护驱动启动时序（LK 需先清错并确认运行态）。
+    virtual bool manages_drive_sequence() const { return false; }
+    /// 返回本周期应发送的帧；std::nullopt 跳过本周期。
+    /// control_command 为当前模式指令，只有在驱动状态机确认运行后才会被采用。
+    virtual std::optional<device::CanPacket8>
+        drive_command(bool requested, const device::CanPacket8& control_command) {
+        (void)requested;
+        return control_command;
     }
 
     /// 是否支持定速闭环：目前仅 DJI M3508 用本地 PID 速度环实现。
@@ -168,15 +251,16 @@ private:
     std::uint32_t rx_can_id_ = 0;
 };
 
-class Lk4010Backend final : public MotorBackend {
+class LkBackend final : public MotorBackend {
 public:
-    Lk4010Backend(
+    LkBackend(
         rmcs_executor::Component& status_component, rmcs_executor::Component& command_component,
-        const std::string& prefix, int motor_id, int encoder_zero_point, bool reversed,
-        bool multi_turn_angle)
-        : motor_(status_component, command_component, prefix) {
-        auto config = device::LkMotor::Config{device::LkMotor::Type::kMG4010Ei10}
-                          .set_encoder_zero_point(encoder_zero_point);
+        const std::string& prefix, const char* family_name, device::LkMotor::Type motor_type,
+        int motor_id, int encoder_zero_point, bool reversed, bool multi_turn_angle)
+        : motor_(status_component, command_component, prefix)
+        , family_name_(family_name) {
+        auto config =
+            device::LkMotor::Config{motor_type}.set_encoder_zero_point(encoder_zero_point);
         if (reversed)
             config.set_reversed();
         if (multi_turn_angle)
@@ -186,7 +270,7 @@ public:
         rx_can_id_ = tx_can_id_; // LK command and feedback share the same CAN ID
     }
 
-    const char* family_name() const override { return "LK4010i10"; }
+    const char* family_name() const override { return family_name_; }
     bool supports_extended_modes() const override { return true; }
     std::uint32_t tx_can_id() const override { return tx_can_id_; }
     std::uint32_t rx_can_id() const override { return rx_can_id_; }
@@ -198,6 +282,23 @@ public:
             return false;
         motor_.store_status(can_data);
         return true;
+    }
+
+    // LK 上电处于 shutdown/可能带锁存错误，直接发控制帧会被忽略，
+    // 必须先 0x9B 清错 -> 0x88 启动并确认运行态，之后才发控制指令。
+    bool manages_drive_sequence() const override { return true; }
+    std::optional<device::CanPacket8>
+        drive_command(bool requested, const device::CanPacket8& control_command) override {
+        using Action = device::LkMotorDriveScheduler::Action;
+        switch (motor_.next_drive_action(requested)) {
+        case Action::kNone: return std::nullopt;
+        case Action::kClearError: return device::LkMotor::generate_clear_error_command();
+        case Action::kEnable: return device::LkMotor::generate_startup_command();
+        case Action::kDisable: return motor_.generate_disable_command();
+        case Action::kErrorPoll: return device::LkMotor::generate_error_status_request();
+        case Action::kTorque: return control_command;
+        }
+        return std::nullopt;
     }
 
     device::CanPacket8 startup_command() override { return motor_.generate_startup_command(); }
@@ -220,11 +321,20 @@ public:
     double reduction_ratio() const override { return motor_.reduction_ratio(); }
 
     std::string feedback_summary() const override {
-        return std::format("raw={} temp={:.1f}", motor_.last_raw_angle(), motor_.temperature());
+        const auto status1 = motor_.status1();
+        return std::format(
+            "raw={} temp={:.1f} phase={} s1={} cmd=0x{:02X} state=0x{:02X} err=0x{:02X} "
+            "v={:.2f}V i={:.2f}A",
+            motor_.last_raw_angle(), motor_.temperature(),
+            device::LkMotorDriveScheduler::phase_name(motor_.drive_phase()),
+            motor_.has_status1() ? "Y" : "N", status1.command, status1.motor_state,
+            status1.error_state, status1.voltage_centivolt / 100.0,
+            status1.current_centiamp / 100.0);
     }
 
 private:
     device::LkMotor motor_;
+    const char* family_name_ = "LK";
     std::uint32_t tx_can_id_ = 0;
     std::uint32_t rx_can_id_ = 0;
 };
@@ -391,8 +501,8 @@ public:
 
         motor_id_ = motor_id;
 
-        // 每个 CAN 口一个条目："can_index:FAMILY"，例如 "0:DM8009"。
-        // 缺省四个口按固定映射 0=DM8009 1=LK4010i10 2=GM6020 3=M3508。
+        // 每个 CAN 口一个条目："can_index:MODEL[:motor_id]"，motor_id 省略时用全局 motor_id。
+        // 缺省四个口按固定映射 0=DM8009 1=LK5010i36 2=GM6020 3=M3508。
         std::vector<std::string> can_ports;
         get_parameter_or("can_ports", can_ports, std::vector<std::string>{});
         if (can_ports.empty())
@@ -402,8 +512,9 @@ public:
             const auto colon = entry.find(':');
             if (colon == std::string::npos || colon == 0 || colon + 1 >= entry.size()) {
                 RCLCPP_WARN(
-                    logger_, "[hardware motor test] invalid can_ports entry '%s' (expected "
-                             "'can_index:FAMILY'), skipped",
+                    logger_,
+                    "[hardware motor test] invalid can_ports entry '%s' (expected "
+                    "'can_index:MODEL[:motor_id]'), skipped",
                     entry.c_str());
                 continue;
             }
@@ -421,20 +532,47 @@ public:
                     logger_, "[hardware motor test] can_index=%d out of range 0..3, skipped", index);
                 continue;
             }
+
+            auto model_field = std::string_view{entry}.substr(colon + 1);
+            int channel_motor_id = motor_id;
+            const auto second_colon = model_field.find(':');
+            if (second_colon != std::string_view::npos) {
+                const auto id_field = model_field.substr(second_colon + 1);
+                model_field = model_field.substr(0, second_colon);
+                try {
+                    channel_motor_id = std::stoi(std::string{id_field});
+                } catch (const std::exception&) {
+                    RCLCPP_WARN(
+                        logger_, "[hardware motor test] invalid motor_id in '%s', skipped",
+                        entry.c_str());
+                    continue;
+                }
+                if (channel_motor_id <= 0) {
+                    RCLCPP_WARN(
+                        logger_,
+                        "[hardware motor test] motor_id=%d must be positive in '%s', "
+                        "skipped",
+                        channel_motor_id, entry.c_str());
+                    continue;
+                }
+            }
+
             MotorFamily family = MotorFamily::kDm8009;
-            if (!family_from_name(entry.substr(colon + 1), family)) {
+            if (!family_from_name(model_field, family)) {
                 RCLCPP_WARN(
-                    logger_, "[hardware motor test] unknown family '%s' on can%d, skipped",
-                    entry.substr(colon + 1).c_str(), index);
+                    logger_, "[hardware motor test] unknown model '%.*s' on can%d, skipped",
+                    static_cast<int>(model_field.size()), model_field.data(), index);
                 continue;
             }
             auto& ch = channels_.emplace_back();
             ch.can_index = index;
             ch.can = &Spec::kCans[index];
             ch.family = family;
+            ch.motor_id = channel_motor_id;
             // 每个口独立前缀，避免不同通道的输出端口名冲突。
             const auto prefix = std::format("/hardware_motor_test/motor/can{}", index);
-            ch.backend = create_backend(family, prefix, motor_id, feedback_id, encoder_zero_point);
+            ch.backend =
+                create_backend(family, prefix, channel_motor_id, feedback_id, encoder_zero_point);
         }
 
         if (channels_.empty()) {
@@ -458,7 +596,7 @@ public:
                 logger_, "[hardware motor test] %s: family=%s tx=0x%03X rx=0x%03X id=%d",
                 can_name(ch.can_index), ch.backend->family_name(),
                 static_cast<unsigned>(ch.backend->tx_can_id()),
-                static_cast<unsigned>(ch.backend->rx_can_id()), motor_id);
+                static_cast<unsigned>(ch.backend->rx_can_id()), ch.motor_id);
         }
 
     }
@@ -480,26 +618,32 @@ public:
     void command_update() {
         auto builder = board_->start_transmit();
 
-        const auto system_command = pending_system_command_.exchange(kCommandNone, std::memory_order_relaxed);
+        const auto system_command =
+            pending_system_command_.exchange(kCommandNone, std::memory_order_relaxed);
         for (auto& ch : channels_) {
-            if (system_command == kCommandStartup) {
-                builder.can_transmit(
-                    *ch.can,
-                    {.can_id = ch.backend->tx_can_id(), .can_data = ch.backend->startup_command().as_bytes()});
-                RCLCPP_INFO(
-                    logger_, "[hardware motor test] sent startup(enable) to %s on %s",
-                    ch.backend->family_name(), can_name(ch.can_index));
-            } else if (system_command == kCommandDisable) {
-                builder.can_transmit(
-                    *ch.can,
-                    {.can_id = ch.backend->tx_can_id(), .can_data = ch.backend->disable_command().as_bytes()});
-                RCLCPP_INFO(
-                    logger_, "[hardware motor test] sent disable to %s on %s",
-                    ch.backend->family_name(), can_name(ch.can_index));
+            if (!ch.backend->manages_drive_sequence()) {
+                if (system_command == kCommandStartup) {
+                    builder.can_transmit(
+                        *ch.can, {.can_id = ch.backend->tx_can_id(),
+                                  .can_data = ch.backend->startup_command().as_bytes()});
+                    RCLCPP_INFO(
+                        logger_, "[hardware motor test] sent startup(enable) to %s on %s",
+                        ch.backend->family_name(), can_name(ch.can_index));
+                } else if (system_command == kCommandDisable) {
+                    builder.can_transmit(
+                        *ch.can, {.can_id = ch.backend->tx_can_id(),
+                                  .can_data = ch.backend->disable_command().as_bytes()});
+                    RCLCPP_INFO(
+                        logger_, "[hardware motor test] sent disable to %s on %s",
+                        ch.backend->family_name(), can_name(ch.can_index));
+                }
             }
 
-            const auto packet = build_mode_command_(*ch.backend);
-            const auto bytes = packet.as_bytes();
+            const auto control = build_mode_command_(*ch.backend);
+            const auto packet = ch.backend->drive_command(enabled_, control);
+            if (!packet.has_value())
+                continue;
+            const auto bytes = packet->as_bytes();
             std::copy(bytes.begin(), bytes.end(), last_command_bytes_.begin());
             builder.can_transmit(*ch.can, {.can_id = ch.backend->tx_can_id(), .can_data = bytes});
         }
@@ -561,20 +705,21 @@ private:
     }
 
     static std::vector<std::string> default_can_ports_() {
-        return {"0:DM8009", "1:LK4010i10", "2:GM6020", "3:M3508"};
+        return {"0:DM8009", "1:LK5010i36", "2:GM6020", "3:M3508"};
     }
 
     std::unique_ptr<MotorBackend> create_backend(
         MotorFamily family, const std::string& prefix, int motor_id, int feedback_id,
         int encoder_zero_point) {
+        if (is_lk_family(family)) {
+            return std::make_unique<LkBackend>(
+                *this, *command_, prefix, lk_family_name(family), lk_motor_type(family), motor_id,
+                encoder_zero_point, reversed_, multi_turn_angle_);
+        }
         switch (family) {
         case MotorFamily::kDm8009:
             return std::make_unique<Dm8009Backend>(
                 *this, *command_, prefix, motor_id, feedback_id, reversed_, angle_bias_);
-        case MotorFamily::kLk4010i10:
-            return std::make_unique<Lk4010Backend>(
-                *this, *command_, prefix, motor_id, encoder_zero_point, reversed_,
-                multi_turn_angle_);
         case MotorFamily::kGm6020:
             return std::make_unique<DjiBackend>(
                 *this, *command_, prefix, device::DjiMotor::Type::kGM6020, motor_id,
@@ -585,6 +730,7 @@ private:
                 *this, *command_, prefix, device::DjiMotor::Type::kM3508, motor_id,
                 encoder_zero_point, reversed_, multi_turn_angle_, velocity_kp_, velocity_ki_,
                 velocity_kd_);
+        default: break;
         }
         return nullptr;
     }
@@ -816,6 +962,7 @@ private:
 private:
     struct Channel {
         int can_index = 0;
+        int motor_id = 1;
         const Spec::Can* can = nullptr;
         MotorFamily family = MotorFamily::kDm8009;
         std::unique_ptr<MotorBackend> backend;

@@ -21,16 +21,19 @@ hardware_motor_test:
     board_serial: ""
 
     # ---- CAN 口 / 电机类型映射 ----
-    # 每个口一个条目 "can_index:FAMILY"；FAMILY 取 DM8009 / LK4010i10 / GM6020 / M3508。
-    # 四个口都往外发数据，类型按下面的对应关系走。
+    # 每个口一个条目 "can_index:MODEL[:motor_id]"；motor_id 省略时用下面的全局 motor_id。
+    # MODEL 可取（大小写与 -/_ 分隔符不敏感）：
+    #   DM8009 / GM6020 / M3508
+    #   LK / LK4010i10 / LK5010i10 / LK5010i36 / LK6012i8 / LK4005i10 / LKMHF7015
+    #   也接受 4010i10、5010i36 及 MG4010Ei10、MG5010Ei36 等写法。
     can_ports:
       - "0:DM8009"
-      - "1:LK4010i10"
+      - "1:LK5010i36"
       - "2:GM6020"
       - "3:M3508"
 
     # ---- 电机通用参数 ----
-    motor_id: 1            # 四个口电机 CAN ID 统一；GM6020 通常为 1
+    motor_id: 1            # 条目未写 motor_id 时四个口共用的 CAN ID；GM6020 通常为 1
     feedback_id: 1         # DM8009 反馈 ID；LK / DJI 会忽略这个参数
     encoder_zero_point: 0   # LK / DJI 位置零点；DM8009 会忽略这个参数
     angle_bias: 0.0         # DM8009 角度偏置；LK / DJI 会忽略这个参数
