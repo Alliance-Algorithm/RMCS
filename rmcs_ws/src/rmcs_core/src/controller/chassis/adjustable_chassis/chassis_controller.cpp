@@ -126,10 +126,9 @@ private:
         for (std::size_t i = 0; i < config.down_directions.size(); ++i)
             config.down_directions[i] = directions.at(i);
 
-        config.max_extension_angle =
-            has_parameter("lift.master_extend_travel")
-                ? get_parameter("lift.master_extend_travel").as_double()
-                : node::param_or("lift.front_retract_travel", 0.0);
+        config.max_extension_angle = has_parameter("lift.master_extend_travel")
+                                       ? get_parameter("lift.master_extend_travel").as_double()
+                                       : node::param_or("lift.front_retract_travel", 0.0);
         config.stall_speed = get_parameter("lift.stall_speed").as_double();
         config.stall_torque = get_parameter("lift.stall_torque").as_double();
         config.stall_time = get_parameter("lift.stall_time").as_double();
@@ -215,7 +214,6 @@ private:
             spin_stuck_count_ = 0;
             return;
         }
-    }
 
         if (mode != ChassisMode::SPIN || !chassis_yaw_velocity_imu_.ready()) {
             spin_stuck_count_ = 0;
