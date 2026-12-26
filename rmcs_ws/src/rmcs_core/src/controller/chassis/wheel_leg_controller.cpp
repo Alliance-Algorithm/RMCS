@@ -123,6 +123,21 @@ public:
         register_input("/chassis/control_velocity", control_velocity_);
         register_input("/chassis/control_height", control_height_);
         register_input("/chassis/control_mode", control_mode_);
+        if (node::param_or("wheel_power.enabled", false)) {
+            wheel_power_.emplace(
+                wheel_leg::WheelPowerModel{
+                    get_parameter("wheel_power.torque_loss").as_double(),
+                    get_parameter("wheel_power.speed_loss").as_double(),
+                    get_parameter("wheel_power.mechanical_factor").as_double(),
+                    get_parameter("wheel_power.idle_power").as_double(),
+                    get_parameter("wheel_power.budget_fraction").as_double()});
+            if (!wheel_power_->valid())
+                throw std::invalid_argument("Invalid wheel power model");
+            register_input("/chassis/control_power_limit", power_limit_);
+            register_output("/wheel_leg/power/requested", requested_power_, 0.);
+            register_output("/wheel_leg/power/delivered", delivered_power_, 0.);
+            register_output("/wheel_leg/power/scale", wheel_scale_, 0.);
+        }
         register_input("/chassis/reset_count", reset_count_);
         register_input("/chassis/jump/request_count", jump_request_count_);
         register_input("/chassis/auto_jump/request_count", auto_jump_request_count_, false);
@@ -191,6 +206,21 @@ public:
     }
 
     void update() override {
+        update_control();
+        if (wheel_power_ && held_torque_) {
+            // Recompute at 1 kHz even between PD samples. Never compound the scale.
+            auto torque = *held_torque_;
+            const auto result = wheel_power_->constrain(torque, *velocity_, *power_limit_);
+            *requested_power_ = result.requested;
+            *delivered_power_ = result.delivered;
+            *wheel_scale_ = result.scale;
+            *torque_[4] = torque[4];
+            *torque_[5] = torque[5];
+        }
+    }
+
+private:
+    void update_control() {
         if (*reset_count_ != last_reset_count_) {
             last_reset_count_ = *reset_count_;
             reset();
@@ -259,7 +289,6 @@ public:
         }
     }
 
-private:
     struct LegPd {
         wheel_leg::LegVector kp, kd;
     };
@@ -314,6 +343,9 @@ private:
         *step_up_phase_ = 0;
         jump_pd_blend_ = 0.;
         last_pd_time_.reset();
+        held_torque_.reset();
+        if (wheel_power_)
+            *requested_power_ = *delivered_power_ = *wheel_scale_ = 0.;
         for (auto& output : torque_)
             *output = std::numeric_limits<double>::quiet_NaN();
         *policy_enable_ = false;
@@ -386,7 +418,11 @@ private:
         }
         if (*state_ == static_cast<int>(State::kWaiting)) {
             const bool feedback_ok = valid_feedback();
-            if (!*control_ready_ || !feedback_ok) {
+            const bool power_ready =
+                !wheel_power_
+                || (std::isfinite(*power_limit_)
+                    && *power_limit_ * wheel_power_->budget_fraction > wheel_power_->idle_power);
+            if (!*control_ready_ || !feedback_ok || !power_ready) {
                 *recovery_yaw_active_ = false;
                 if (!*control_ready_)
                     support_observer_.cancel_probe();
@@ -399,9 +435,9 @@ private:
                         || *update_count_ - *last_ready_warning_ >= *update_rate_)) {
                     node::warn(
                         "Self-righting waiting for chassis readiness: ready={} blockers=0x{:X} "
-                        "feedback_ok={}",
+                        "feedback_ok={} power_ready={}",
                         *control_ready_, ready_blockers_.ready() ? *ready_blockers_ : -1,
-                        feedback_ok);
+                        feedback_ok, power_ready);
                     last_ready_warning_ = *update_count_;
                 }
                 return false;
@@ -818,10 +854,16 @@ private:
     }
 
     void write_torque(const wheel_leg::JointVector& torque) {
-        for (std::size_t i = 0; i < torque.size(); ++i)
+        if (wheel_power_)
+            held_torque_ = torque;
+        for (std::size_t i = 0; i < (wheel_power_ ? 4 : torque.size()); ++i)
             *torque_[i] = torque[i];
     }
 
+    InputInterface<double> power_limit_;
+    OutputInterface<double> requested_power_, delivered_power_, wheel_scale_;
+    std::optional<wheel_leg::WheelPowerModel> wheel_power_;
+    std::optional<wheel_leg::JointVector> held_torque_;
     InputInterface<wheel_leg::JointVector> position_, velocity_;
     InputInterface<Eigen::Vector3d> gravity_, gyro_, acceleration_;
     InputInterface<double> recovery_yaw_;

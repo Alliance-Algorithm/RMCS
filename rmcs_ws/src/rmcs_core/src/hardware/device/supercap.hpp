@@ -28,7 +28,7 @@ public:
         status_component.register_output("/chassis/supercap/voltage", supercap_voltage_, 0.0);
         status_component.register_output("/chassis/supercap/enabled", supercap_enabled_, false);
 
-        // Wheel-leg has no chassis power controller to supply these inputs.
+        // Older wheel-leg configurations omit the chassis power controller.
         command_component.register_input(
             "/referee/chassis/output_status", chassis_output_status_, false);
         command_component.register_input(

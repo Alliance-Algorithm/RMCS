@@ -202,6 +202,7 @@ private:
                 "/wheel_leg/imu/last_steady_ns", imu_feedback_ns_, std::uint64_t{0});
             wheel_leg.register_output("/wheel_leg/control_ready", control_ready_, false);
             wheel_leg.register_output("/wheel_leg/control_ready_blockers", ready_blockers_, 0);
+            wheel_leg.register_output("/chassis/supercap/online", supercap_online_, false);
             wheel_leg.register_output("/referee/serial", referee_serial_);
             referee_serial_->read = [this](std::byte* buffer, size_t size) {
                 return referee_ring_buffer_receive_.pop_front_n(
@@ -271,6 +272,8 @@ private:
             tf_->set_state<rmcs_description::GimbalCenterLink, rmcs_description::YawLink>(
                 gimbal_yaw_motor_.angle());
             gimbal_bullet_feeder_.update_status();
+            const auto received = supercap_received_ns_.load(std::memory_order_acquire);
+            *supercap_online_ = received != 0 && steady_ns() - received < 100'000'000;
             supercap_.update_status();
             buffercap_.update_status();
             chassis_height_tof_.update_status();
@@ -511,9 +514,10 @@ private:
                     store_motor_status(chassis_right_wheel_motor_, data.can_data, 5);
                 else if (can_id == 0x203)
                     gimbal_bullet_feeder_.store_status(data.can_data);
-                else if (can_id == 0x300)
+                else if (can_id == 0x300 && data.can_data.size() == 8) {
                     supercap_.store_status(data.can_data);
-                else if (can_id == 0x182)
+                    supercap_received_ns_.store(steady_ns(), std::memory_order_release);
+                } else if (can_id == 0x182)
                     buffercap_.store_status(data.can_data);
                 monitor_.tick("Chassis::Can0", can_id);
             } else if (can == Spec::kCans.kCan1) {
@@ -624,6 +628,8 @@ private:
         device::LkMotor gimbal_yaw_motor_;
         device::DjiMotor gimbal_bullet_feeder_;
         device::Supercap supercap_;
+        std::atomic<std::uint64_t> supercap_received_ns_{0};
+        OutputInterface<bool> supercap_online_;
         device::Buffercap buffercap_;
         device::Tof chassis_height_tof_, front_distance_tof_;
         device::Dr16 dr16_;
