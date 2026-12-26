@@ -237,7 +237,13 @@ public:
     }
 
     void update_battery_power(double voltage) noexcept {
-        battery_gauge_.set_value(voltage, 20.0, 25.7);
+        if (!std::isfinite(voltage))
+            return;
+        if (dual_voltage_enabled_) {
+            battery_gauge_.arc().set_angles(voltage_arc_start(voltage), kBatteryArcEnd);
+        } else {
+            battery_gauge_.set_value(voltage, 20.0, 25.7);
+        }
         if (voltage > 23.18)
             battery_gauge_.set_color(Color::GREEN);
         else if (voltage > 22.05)
@@ -246,6 +252,22 @@ public:
             battery_gauge_.set_color(Color::ORANGE);
         else
             battery_gauge_.set_color(Color::PINK);
+    }
+
+    void enable_dual_voltage_scale() noexcept {
+        if (!dual_voltage_enabled_) {
+            dual_voltage_enabled_ = true;
+            dual_voltage_scale_.set_visible(show_battery_);
+        }
+    }
+
+    void update_buffer_capacitor_voltage(double voltage) noexcept {
+        if (!dual_voltage_enabled_)
+            return;
+        const bool valid = std::isfinite(voltage);
+        buffer_cap_arc_.set_visible(show_battery_ && valid);
+        if (valid)
+            buffer_cap_arc_.set_angles(voltage_arc_start(voltage), kBatteryArcEnd);
     }
 
     void update_friction_wheel_speed(double velocity, bool enable) noexcept {
@@ -269,6 +291,22 @@ private:
     static constexpr int kRingWidth = 15;
     static constexpr int kVisibleRadius = 400;
     static constexpr int kVisibleAngle = 40;
+    static constexpr double kBatteryArcEnd = 265.0;
+    static constexpr double kVoltageMin = 20.0;
+    static constexpr double kVoltageMax = 30.0;
+    static constexpr size_t kVoltageTickCount = 2;
+    static constexpr double kVoltageLabelFontSize = 15.0;
+    static constexpr double kCapacitorRadius = kVisibleRadius - kRingWidth - 17;
+
+    static double voltage_angle(double voltage) noexcept {
+        const double ratio = std::clamp(voltage - kVoltageMin, 0.0, kVoltageMax - kVoltageMin)
+                           / (kVoltageMax - kVoltageMin);
+        return kBatteryArcEnd - std::round(static_cast<double>(kVisibleAngle) * ratio);
+    }
+
+    static double voltage_arc_start(double voltage) noexcept {
+        return std::min(voltage_angle(voltage), kBatteryArcEnd - 1.0);
+    }
 
     void init_children() noexcept {
         const double r = static_cast<double>(kVisibleRadius - kRingWidth);
@@ -331,6 +369,44 @@ private:
             add_child(bullet_scales_[i]);
             add_child(bullet_scale_numbers_[i]);
         }
+
+        // Optional 20V-30V dual voltage scale for battery + buffer capacitor (hidden until
+        // enabled).
+        dual_voltage_scale_.set_visible(false);
+        add_child(dual_voltage_scale_);
+
+        static constexpr std::array<int32_t, kVoltageTickCount> kVoltageMarks = {22, 26};
+        const double label_radius = static_cast<double>(kVisibleRadius - kRingWidth + 30);
+        for (size_t i = 0; i < kVoltageTickCount; ++i) {
+            const double voltage = static_cast<double>(kVoltageMarks[i]);
+            const double angle = voltage_angle(voltage);
+
+            voltage_ticks_[i].set_radius(kVisibleRadius - kRingWidth - 30);
+            voltage_ticks_[i].set_angles(angle, angle + 1.0);
+            voltage_ticks_[i].set_stroke_width(14.0);
+            voltage_ticks_[i].set_color(Color::WHITE);
+            voltage_ticks_[i].set_priority(PriorityTier::DECORATIVE);
+            dual_voltage_scale_.add_child(voltage_ticks_[i]);
+
+            const double radians = (270.0 - angle) * std::numbers::pi_v<double> / 180.0;
+            voltage_labels_[i].set_pos(
+                -std::round(label_radius * std::cos(radians)) - 2.0 * kVoltageLabelFontSize,
+                -std::round(label_radius * std::sin(radians)));
+            voltage_labels_[i].set_font_size(kVoltageLabelFontSize);
+            voltage_labels_[i].set_stroke_width(2.0);
+            voltage_labels_[i].set_color(Color::WHITE);
+            voltage_labels_[i].set_value(kVoltageMarks[i]);
+            voltage_labels_[i].set_priority(PriorityTier::DECORATIVE);
+            dual_voltage_scale_.add_child(voltage_labels_[i]);
+        }
+
+        buffer_cap_arc_.set_radius(kCapacitorRadius);
+        buffer_cap_arc_.set_stroke_width(7.0);
+        buffer_cap_arc_.set_color(Color::CYAN);
+        buffer_cap_arc_.set_angles(kBatteryArcEnd - 1.0, kBatteryArcEnd);
+        buffer_cap_arc_.set_priority(PriorityTier::DYNAMIC);
+        buffer_cap_arc_.set_visible(false);
+        dual_voltage_scale_.add_child(buffer_cap_arc_);
     }
 
     void apply_supercap_color(double voltage, bool enable) noexcept {
@@ -349,6 +425,7 @@ private:
     bool show_supercap_ = true;
     bool show_battery_ = true;
     bool last_static_enable_ = false;
+    bool dual_voltage_enabled_ = false;
 
     ArcGauge supercap_gauge_{};
     ArcGauge battery_gauge_{};
@@ -360,6 +437,11 @@ private:
     std::array<ArcItem, 4> corner_brackets_{};
     std::array<ArcItem, 4> bullet_scales_{};
     std::array<NativeInt, 4> bullet_scale_numbers_{};
+
+    GroupNode dual_voltage_scale_{};
+    std::array<ArcItem, kVoltageTickCount> voltage_ticks_{};
+    std::array<NativeInt, kVoltageTickCount> voltage_labels_{};
+    ArcItem buffer_cap_arc_{};
 };
 
 // Reusable chassis heading + 4-leg deformable top-view indicator (visual parity with legacy
