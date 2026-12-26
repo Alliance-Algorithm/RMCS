@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RMCS UI 实时预览工具 — RoboMaster 2027 0x0301</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>RMCS UI 实时预览</span>
+    </div>
+
+    <div class="tool-group">
+      <label style="color:var(--text-1)">UI 文件：</label>
+      <select id="scene-select"></select>
+      <button id="btn-refresh-files" title="重新扫描 referee/app/ui/*.cpp">刷新</button>
+    </div>
+
+    <div class="tool-group">
+      <button id="btn-team">阵营：红方</button>
+      <button id="btn-grid" class="active">网格</button>
+      <button id="btn-bg-upload">上传 FPV 底图</button>
+      <input id="file-bg-upload" type="file" accept="image/*" hidden />
+      <input id="bg-opacity" type="range" min="0" max="100" value="45" style="width:68px" title="FPV 底图透明度" />
+      <button id="btn-fit">适应 1080p</button>
+    </div>
+
+    <div class="tool-group">
+      <button id="btn-auto-demo">自动演示动效</button>
+      <button id="btn-rebuild" class="primary">重新编译 C++</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="viewport-wrap">
+      <canvas id="preview-canvas"></canvas>
+      <div class="viewport-hud">
+        <div class="hud-chip">坐标：<strong id="hud-cursor">960, 540</strong></div>
+        <div class="hud-chip">缩放：<strong id="hud-zoom">100%</strong></div>
+        <div class="hud-chip" id="hud-mode">来源：<strong>真实 C++ 0x0301 字节流</strong></div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel-section">
+        <div class="panel-header">
+          <span>状态与输入模拟</span>
+          <span style="color:var(--text-2);font-weight:400">直驱 C++ UI</span>
+        </div>
+        <div class="panel-body">
+          <div class="toggle-grid">
+            <label class="toggle-item"><input type="checkbox" id="in-ctrl" /> Ctrl 展开</label>
+            <label class="toggle-item"><input type="checkbox" id="in-auto-aim" /> 自瞄锁定</label>
+            <label class="toggle-item"><input type="checkbox" id="in-spin" /> 小陀螺模式</label>
+            <label class="toggle-item"><input type="checkbox" id="in-susp" /> 主动悬架</label>
+            <label class="toggle-item"><input type="checkbox" id="in-friction-on" checked /> 摩擦轮开启</label>
+            <label class="toggle-item"><input type="checkbox" id="in-vector-font" /> 矢量数字字体</label>
+          </div>
+
+          <div class="slider-row">
+            <span>底盘朝向</span>
+            <input id="in-chassis-deg" type="range" min="-180" max="180" step="1" value="0" />
+            <span id="val-chassis-deg">0°</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘转速</span>
+            <input id="in-chassis-yaw-rpm" type="range" min="-200" max="200" step="5" value="120" />
+            <span id="val-chassis-yaw-rpm">120 rpm</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘俯仰</span>
+            <input id="in-chassis-pitch" type="range" min="-35" max="35" step="1" value="6" />
+            <span id="val-chassis-pitch">6°</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘横滚</span>
+            <input id="in-chassis-roll" type="range" min="-35" max="35" step="1" value="-8" />
+            <span id="val-chassis-roll">-8°</span>
+          </div>
+          <div class="slider-row">
+            <span>云台俯仰</span>
+            <input id="in-gimbal-pitch" type="range" min="-35" max="35" step="1" value="3" />
+            <span id="val-gimbal-pitch">3°</span>
+          </div>
+          <div class="slider-row">
+            <span>云台横滚</span>
+            <input id="in-gimbal-roll" type="range" min="-35" max="35" step="1" value="2" />
+            <span id="val-gimbal-roll">2°</span>
+          </div>
+          <div class="slider-row">
+            <span>腿部倾角</span>
+            <input id="in-leg-deg" type="range" min="8" max="58" step="1" value="38" />
+            <span id="val-leg-deg">38°</span>
+          </div>
+          <div class="slider-row">
+            <span>超电电压</span>
+            <input id="in-cap-v" type="range" min="8" max="24" step="0.5" value="21.5" />
+            <span id="val-cap-v">21.5 V</span>
+          </div>
+          <div class="slider-row">
+            <span>电池电压</span>
+            <input id="in-bat-v" type="range" min="20" max="25.7" step="0.1" value="24.6" />
+            <span id="val-bat-v">24.6 V</span>
+          </div>
+          <div class="slider-row">
+            <span>缓冲电容</span>
+            <input id="in-buf-cap-v" type="range" min="20" max="30" step="0.1" value="23.2" />
+            <span id="val-buf-cap-v">23.2 V</span>
+          </div>
+          <div class="slider-row">
+            <span>前向 TOF</span>
+            <input id="in-tof-m" type="range" min="0" max="5" step="0.1" value="4.3" />
+            <span id="val-tof-m">4.3 m</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘功率</span>
+            <input id="in-power-w" type="range" min="0" max="150" step="1" value="52" />
+            <span id="val-power-w">52 W</span>
+          </div>
+          <div class="slider-row">
+            <span>摩擦轮转速</span>
+            <input id="in-friction-v" type="range" min="0" max="600" step="10" value="560" />
+            <span id="val-friction-v">560</span>
+          </div>
+          <div class="slider-row">
+            <span>剩余弹量</span>
+            <input id="in-bullets" type="range" min="0" max="300" step="5" value="220" />
+            <span id="val-bullets">220</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="panel-header">
+          <span>2027 0x0301 协议与链路仿真</span>
+          <span id="hud-lambda" style="font-family:var(--font-mono);color:var(--ok)">λ=1.00</span>
+        </div>
+        <div class="panel-body">
+          <div class="meter-row">
+            <div class="meter-label">
+              <span>远端槽位（实际）</span>
+              <span id="meter-slots-text">0 / 201</span>
+            </div>
+            <div class="meter-bar"><div class="meter-fill" id="meter-slots-fill" style="width:0%"></div></div>
+          </div>
+
+          <div class="meter-row">
+            <div class="meter-label">
+              <span>有效带宽上限</span>
+              <span id="meter-bps-text">3720 / 3720 B/s</span>
+            </div>
+            <div class="meter-bar"><div class="meter-fill" id="meter-bps-fill" style="width:100%"></div></div>
+          </div>
+
+          <div class="meter-row">
+            <div class="meter-label">
+              <span>有效包频 / 文本节点</span>
+              <span id="meter-hz-text">25.0 Hz · 0 文本</span>
+            </div>
+            <div class="meter-bar"><div class="meter-fill" id="meter-hz-fill" style="width:0%"></div></div>
+          </div>
+
+          <div class="slider-row">
+            <span>基地血量</span>
+            <input id="sim-base-hp" type="range" min="500" max="10000" step="250" value="10000" />
+            <span id="val-base-hp">10000</span>
+          </div>
+          <div class="slider-row">
+            <span>最大包频</span>
+            <input id="sim-max-hz" type="range" min="10" max="30" step="1" value="25" />
+            <span id="val-max-hz">25 Hz</span>
+          </div>
+          <div class="slider-row">
+            <span>丢包率</span>
+            <input id="sim-loss" type="range" min="0" max="10" step="1" value="3" />
+            <span id="val-loss">3%</span>
+          </div>
+          <div class="slider-row">
+            <span>链路延迟</span>
+            <input id="sim-latency" type="range" min="0" max="300" step="20" value="200" />
+            <span id="val-latency">200 ms</span>
+          </div>
+
+          <label class="toggle-item" style="margin-top:4px;justify-content:center">
+            <input type="checkbox" id="sim-enable" />
+            启用真实丢包与延迟模拟
+          </label>
+          <div id="proto-status" style="margin-top:8px;font-size:11px;color:var(--ok)"></div>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="panel-header">
+          <span>图层显示过滤 (0–9)</span>
+          <span id="wire-count-text" style="font-family:var(--font-mono)">0 图元</span>
+        </div>
+        <div class="panel-body">
+          <div class="layer-grid" id="layer-grid"></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-msg">就绪 — 渲染结果直接来自真实 C++ kit/ 与 0x0301 字节包</span>
+    <span>滚轮缩放 · 拖动平移 · 修改 C++ 后点击「重新编译 C++」</span>
+  </footer>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

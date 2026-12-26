@@ -1,9 +1,14 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <new>
+#include <string_view>
 
 #include "referee/app/ui/shape/cfs_scheduler.hpp"
 #include "referee/app/ui/shape/remote_shape.hpp"
@@ -52,6 +57,25 @@ public:
 
         sync_confidence_ = 0;
         enter_run_queue();
+    }
+
+    uint8_t layer() const { return layer_; }
+    void set_layer(uint8_t value) {
+        value = std::min<uint8_t>(value, 9);
+        if (layer_ == value)
+            return;
+        layer_ = value;
+        set_modified();
+    }
+
+    uint8_t sync_redundancy() const { return target_redundancy_; }
+    void set_sync_redundancy(uint8_t count) {
+        count = std::clamp<uint8_t>(count, 1, max_update_times);
+        if (target_redundancy_ == count)
+            return;
+        target_redundancy_ = count;
+        if (visible_ && sync_confidence_ < target_redundancy_)
+            enter_run_queue();
     }
 
     uint8_t priority() const { return priority_; }
@@ -113,7 +137,7 @@ public:
         }
 
         if (predict_existence == 0) {
-            predict_sync = max_update_times;
+            predict_sync = target_redundancy_;
         }
 
         command::Field field;
@@ -229,7 +253,7 @@ private:
 
         if (existence_confidence() == 0) {
             // Optimization: Always consider it synchronized when remote shape does not exist.
-            sync_confidence_ = max_update_times;
+            sync_confidence_ = target_redundancy_;
         }
 
         command::Field field;
@@ -245,7 +269,7 @@ private:
                 return write_full_description_field(buffer, Operation::ADD);
             }};
             if (increase_existence_confidence() < max_update_times
-                || sync_confidence_ < max_update_times)
+                || sync_confidence_ < target_redundancy_)
                 enter_run_queue();
         } else {
             // Send modify packet
@@ -256,7 +280,7 @@ private:
             // No need to compare existence_confidence here.
             // Because either the shape is not visible here, no need to send add packet.
             // Or existence_confidence > sync_confidence, only the min value needs to be considered.
-            if (++sync_confidence_ < max_update_times)
+            if (++sync_confidence_ < target_redundancy_)
                 enter_run_queue();
         }
 
@@ -273,8 +297,7 @@ private:
         description.name[1] = 0xef;
         description.name[2] = 0xfe;
 
-        // We only use layer 0
-        description.part1.layer = 0;
+        description.part1.layer = layer_;
 
         description.part1.operation_type = operation;
 
@@ -301,10 +324,12 @@ private:
     static constexpr uint8_t max_update_times = 4;
 
     uint8_t priority_ = 15;
-    uint8_t sync_confidence_ : 5 = max_update_times;
-    bool is_text_shape_      : 1 = false;
-    bool last_time_modified_ : 1 = false;
-    bool visible_            : 1 = false;
+    uint8_t layer_             : 4 = 0;
+    uint8_t target_redundancy_ : 3 = max_update_times;
+    bool is_text_shape_        : 1 = false;
+    uint8_t sync_confidence_   : 5 = max_update_times;
+    bool last_time_modified_   : 1 = false;
+    bool visible_              : 1 = false;
 };
 
 class Line : public Shape {
@@ -343,6 +368,14 @@ public:
     void set_y2(uint16_t y2) {
         if (part3_.y2 == y2)
             return;
+        part3_.y2 = y2;
+        set_modified();
+    }
+
+    void set_x2y2(uint16_t x2, uint16_t y2) {
+        if (part3_.x2 == x2 && part3_.y2 == y2)
+            return;
+        part3_.x2 = x2;
         part3_.y2 = y2;
         set_modified();
     }
@@ -480,6 +513,14 @@ public:
         set_modified();
     }
 
+    void set_x2y2(uint16_t x2, uint16_t y2) {
+        if (part3_.x2 == x2 && part3_.y2 == y2)
+            return;
+        part3_.x2 = x2;
+        part3_.y2 = y2;
+        set_modified();
+    }
+
 protected:
     size_t write_description_field(std::byte* buffer) override {
         auto& description = *new (buffer) DescriptionField{};
@@ -547,16 +588,23 @@ public:
     }
 
     void set_angle(uint16_t midpoint, uint16_t half_central_angle) {
-        int start = midpoint - half_central_angle;
-        if (start < 0)
+        int start = static_cast<int>(midpoint) - static_cast<int>(half_central_angle);
+        while (start < 0)
             start += 360;
-        angle_start_ = start;
+        start %= 360;
 
-        int end = midpoint + half_central_angle;
-        if (end >= 360)
-            end -= 360;
-        angle_end_ = end;
+        int end = static_cast<int>(midpoint) + static_cast<int>(half_central_angle);
+        while (end < 0)
+            end += 360;
+        end %= 360;
 
+        const auto next_start = static_cast<uint16_t>(start);
+        const auto next_end = static_cast<uint16_t>(end);
+        if (angle_start_ == next_start && angle_end_ == next_end)
+            return;
+
+        angle_start_ = next_start;
+        angle_end_ = next_end;
         set_modified();
     }
 
@@ -639,8 +687,10 @@ public:
         int number_of_digits = value <= 0 ? 1 : 0;
         for (; value != 0; number_of_digits++)
             value /= 10;
-        part2_.x = x - font_size_ * number_of_digits / 2 + font_size_ / 5;
-        set_modified();
+        const int target_x = std::clamp(
+            static_cast<int>(x) - font_size_ * number_of_digits / 2 + font_size_ / 5, 0,
+            static_cast<int>(screen_width - 1));
+        set_x(static_cast<uint16_t>(target_x));
     }
 
     int32_t value() const { return value_; }
@@ -696,9 +746,10 @@ public:
         int decimal_part = value % 1000;
         number_of_digits +=
             2 * (decimal_part != 0) + (decimal_part % 100 != 0) + (decimal_part % 10 != 0);
-        part2_.x = x - font_size_ * number_of_digits / 2 + font_size_ / 5;
-
-        set_modified();
+        const int target_x = std::clamp(
+            static_cast<int>(x) - font_size_ * number_of_digits / 2 + font_size_ / 5, 0,
+            static_cast<int>(screen_width - 1));
+        set_x(static_cast<uint16_t>(target_x));
     }
 
     using Integer::set_value;
@@ -722,11 +773,19 @@ protected:
 
 class Text : public Shape {
 public:
+    static constexpr size_t max_text_length = 30;
+
     Text()
         : Shape(true) {}
     Text(
         Color color, uint16_t font_size, uint16_t width, uint16_t x, uint16_t y, const char* value,
         bool visible = true)
+        : Text(
+              color, font_size, width, x, y, value ? std::string_view{value} : std::string_view{},
+              visible) {}
+    Text(
+        Color color, uint16_t font_size, uint16_t width, uint16_t x, uint16_t y,
+        std::string_view value, bool visible = true)
         : Text() {
         color_ = color;
         font_size_ = font_size;
@@ -735,7 +794,7 @@ public:
         part2_.x = x;
         part2_.y = y;
 
-        value_ = value;
+        assign_value(value);
 
         set_visible(visible);
     }
@@ -748,10 +807,19 @@ public:
         set_modified();
     }
 
-    const char* value() const { return value_; }
-    void set_value(const char* value) {
-        value_ = value;
+    const char* value() const { return buffer_.data(); }
+    std::string_view text() const { return {buffer_.data(), length_}; }
+
+    void set_value(std::string_view value) {
+        const size_t next_length = std::min(value.size(), max_text_length);
+        if (next_length == length_ && std::memcmp(buffer_.data(), value.data(), next_length) == 0)
+            return;
+        assign_value(value.substr(0, next_length));
         set_modified();
+    }
+
+    void set_value(const char* value) {
+        set_value(value ? std::string_view{value} : std::string_view{});
     }
 
     uint16_t font_size() const { return font_size_; }
@@ -772,17 +840,27 @@ protected:
 
         description.part2 = part2_;
 
-        constexpr size_t data_part_size = 30;
-        auto str_length = std::min(strlen(value_), data_part_size);
-        description.part1.details_b = str_length;
-        std::memcpy(buffer + sizeof(DescriptionField), value_, str_length);
+        description.part1.details_b = length_;
+        std::memset(buffer + sizeof(DescriptionField), 0, max_text_length);
+        if (length_ > 0)
+            std::memcpy(buffer + sizeof(DescriptionField), buffer_.data(), length_);
 
-        return sizeof(DescriptionField) + data_part_size;
+        return sizeof(DescriptionField) + max_text_length;
     }
 
-    uint16_t font_size_;
-    Color color_;
-    const char* value_ = nullptr;
+    uint16_t font_size_ = 16;
+    Color color_ = Color::WHITE;
+    std::array<char, max_text_length + 1> buffer_{};
+    uint8_t length_ = 0;
+
+private:
+    void assign_value(std::string_view value) {
+        const size_t copy_len = std::min(value.size(), max_text_length);
+        if (copy_len > 0)
+            std::memcpy(buffer_.data(), value.data(), copy_len);
+        buffer_[copy_len] = '\0';
+        length_ = static_cast<uint8_t>(copy_len);
+    }
 };
 
 } // namespace app::ui

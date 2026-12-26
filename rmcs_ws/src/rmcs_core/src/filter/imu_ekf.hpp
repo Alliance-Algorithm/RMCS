@@ -213,7 +213,9 @@ public:
         }
         const Eigen::Matrix<double, 4, 3> kalman_gain = k_transpose.transpose();
         Mat4 state_update_mask = Mat4::Identity();
-        state_update_mask(3, 3) = 0.0;
+        // The unobservable rotation about world Z has tangent [0, 0, 0, 1] * q.
+        const Vec4 yaw{-state_(3), -state_(2), state_(1), state_(0)};
+        state_update_mask -= yaw * yaw.transpose();
         const Eigen::Matrix<double, 4, 3> effective_gain = state_update_mask * kalman_gain;
 
         const Vec4 quaternion_raw = state_prior + effective_gain * update.innovation_;
