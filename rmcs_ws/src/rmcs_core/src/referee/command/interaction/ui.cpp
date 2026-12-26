@@ -86,7 +86,7 @@ private:
         return written;
     }
 
-    size_t write_updating_field(std::byte* buffer) const {
+    size_t write_updating_field(std::byte* buffer) {
         size_t written = 0;
 
         auto& header = *new (buffer + written) Header{};
@@ -98,10 +98,11 @@ private:
         int slot = 0;
         intptr_t updated[7];
         for (auto it = CfsScheduler<Shape>::get_update_iterator(); it && slot < 7;) {
-            // Ignore text shape unless it is the first.
+            // Avoid back-to-back 0x0110 packets starving graphic packets when graphics are pending.
             if (it->is_text_shape()) {
-                if (slot == 0) {
+                if (slot == 0 && !last_packet_was_text_) {
                     header.command_id = 0x0110; // Draw text shape
+                    last_packet_was_text_ = true;
                     return written + it.update().write(buffer + written);
                 } else {
                     it.ignore();
@@ -128,6 +129,20 @@ private:
 
             updated[slot++] = identification;
         }
+
+        // If no graphic was eligible after skipping text for fairness, send the pending text now.
+        if (slot == 0 && last_packet_was_text_) {
+            for (auto it = CfsScheduler<Shape>::get_update_iterator(); it;) {
+                if (it->is_text_shape()) {
+                    header.command_id = 0x0110;
+                    last_packet_was_text_ = true;
+                    return written + it.update().write(buffer + written);
+                }
+                it.ignore();
+            }
+        }
+
+        last_packet_was_text_ = false;
 
         constexpr std::pair<int, uint16_t> optional_packet[4] = {
             {1, 0x0101}, // Draw 1 shape
@@ -157,6 +172,7 @@ private:
     rmcs_msgs::Keyboard last_keyboard_ = rmcs_msgs::Keyboard::zero();
 
     int resetting_ = 0;
+    bool last_packet_was_text_ = false;
 
     OutputInterface<Field> ui_field_;
 };
