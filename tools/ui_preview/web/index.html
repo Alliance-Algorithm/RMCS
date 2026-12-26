@@ -15,8 +15,9 @@
     </div>
 
     <div class="tool-group">
-      <label style="color:var(--text-1)">场景：</label>
+      <label style="color:var(--text-1)">UI 文件：</label>
       <select id="scene-select"></select>
+      <button id="btn-refresh-files" title="重新扫描 referee/app/ui/*.cpp">刷新</button>
     </div>
 
     <div class="tool-group">
@@ -66,6 +67,31 @@
             <span id="val-chassis-deg">0°</span>
           </div>
           <div class="slider-row">
+            <span>底盘转速</span>
+            <input id="in-chassis-yaw-rpm" type="range" min="-200" max="200" step="5" value="120" />
+            <span id="val-chassis-yaw-rpm">120 rpm</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘俯仰</span>
+            <input id="in-chassis-pitch" type="range" min="-35" max="35" step="1" value="6" />
+            <span id="val-chassis-pitch">6°</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘横滚</span>
+            <input id="in-chassis-roll" type="range" min="-35" max="35" step="1" value="-8" />
+            <span id="val-chassis-roll">-8°</span>
+          </div>
+          <div class="slider-row">
+            <span>云台俯仰</span>
+            <input id="in-gimbal-pitch" type="range" min="-35" max="35" step="1" value="3" />
+            <span id="val-gimbal-pitch">3°</span>
+          </div>
+          <div class="slider-row">
+            <span>云台横滚</span>
+            <input id="in-gimbal-roll" type="range" min="-35" max="35" step="1" value="2" />
+            <span id="val-gimbal-roll">2°</span>
+          </div>
+          <div class="slider-row">
             <span>腿部倾角</span>
             <input id="in-leg-deg" type="range" min="8" max="58" step="1" value="38" />
             <span id="val-leg-deg">38°</span>
@@ -79,6 +105,21 @@
             <span>电池电压</span>
             <input id="in-bat-v" type="range" min="20" max="25.7" step="0.1" value="24.6" />
             <span id="val-bat-v">24.6 V</span>
+          </div>
+          <div class="slider-row">
+            <span>缓冲电容</span>
+            <input id="in-buf-cap-v" type="range" min="20" max="30" step="0.1" value="23.2" />
+            <span id="val-buf-cap-v">23.2 V</span>
+          </div>
+          <div class="slider-row">
+            <span>前向 TOF</span>
+            <input id="in-tof-m" type="range" min="0" max="5" step="0.1" value="4.3" />
+            <span id="val-tof-m">4.3 m</span>
+          </div>
+          <div class="slider-row">
+            <span>底盘功率</span>
+            <input id="in-power-w" type="range" min="0" max="150" step="1" value="52" />
+            <span id="val-power-w">52 W</span>
           </div>
           <div class="slider-row">
             <span>摩擦轮转速</span>

@@ -13,7 +13,7 @@ const RM_COLORS = [
 ];
 
 const state = {
-  scene: "deformable_infantry",
+  scene: "",
   team: "red",
   showGrid: true,
   bgImage: null,
@@ -98,9 +98,17 @@ function collectInputParams(nowMs) {
       use_vector: document.getElementById("in-vector-font").checked,
       friction_on: document.getElementById("in-friction-on").checked,
       chassis_deg: chassisDeg,
+      chassis_yaw_rpm: Math.round(160 * Math.sin(s * 0.75)),
+      chassis_pitch_deg: Number((18 * Math.sin(s * 1.1)).toFixed(1)),
+      chassis_roll_deg: Number((22 * Math.cos(s * 0.85)).toFixed(1)),
+      gimbal_pitch_deg: Number((9 * Math.sin(s * 0.7 + 0.6)).toFixed(1)),
+      gimbal_roll_deg: Number((5 * Math.cos(s * 0.6)).toFixed(1)),
       leg_deg: legDeg,
       cap_v: capV,
       bat_v: Number(document.getElementById("in-bat-v").value),
+      buf_cap_v: Number((22 + 5.5 * Math.sin(s * 0.8 + 1.0)).toFixed(1)),
+      tof_m: Number((2.5 + 1.8 * Math.sin(s * 0.6)).toFixed(1)),
+      power_w: Math.round(55 + 35 * Math.sin(s * 1.1)),
       friction_v: frictionV,
       bullets,
       base_hp: Number(document.getElementById("sim-base-hp").value),
@@ -118,9 +126,17 @@ function collectInputParams(nowMs) {
     use_vector: document.getElementById("in-vector-font").checked,
     friction_on: document.getElementById("in-friction-on").checked,
     chassis_deg: Number(document.getElementById("in-chassis-deg").value),
+    chassis_yaw_rpm: Number(document.getElementById("in-chassis-yaw-rpm").value),
+    chassis_pitch_deg: Number(document.getElementById("in-chassis-pitch").value),
+    chassis_roll_deg: Number(document.getElementById("in-chassis-roll").value),
+    gimbal_pitch_deg: Number(document.getElementById("in-gimbal-pitch").value),
+    gimbal_roll_deg: Number(document.getElementById("in-gimbal-roll").value),
     leg_deg: Number(document.getElementById("in-leg-deg").value),
     cap_v: Number(document.getElementById("in-cap-v").value),
     bat_v: Number(document.getElementById("in-bat-v").value),
+    buf_cap_v: Number(document.getElementById("in-buf-cap-v").value),
+    tof_m: Number(document.getElementById("in-tof-m").value),
+    power_w: Number(document.getElementById("in-power-w").value),
     friction_v: Number(document.getElementById("in-friction-v").value),
     bullets: Number(document.getElementById("in-bullets").value),
     base_hp: Number(document.getElementById("sim-base-hp").value),
@@ -176,6 +192,65 @@ function updateMeters(frame, nowMs) {
   }
 }
 
+// RoboMaster referee client renders native numbers with a squared 7-segment digital-tube font.
+// Segment bitmask: a=top(1), b=top-right(2), c=bot-right(4), d=bot(8), e=bot-left(16), f=top-left(32), g=mid(64)
+const SEG7_MASK = {
+  "0": 0x3f,
+  "1": 0x06,
+  "2": 0x5b,
+  "3": 0x4f,
+  "4": 0x66,
+  "5": 0x6d,
+  "6": 0x7d,
+  "7": 0x07,
+  "8": 0x7f,
+  "9": 0x6f,
+  "-": 0x40,
+};
+
+function drawDigitalText(ctx, text, x, y, fontSize, strokeWidth) {
+  const h = Math.max(8, fontSize || 18);
+  const w = h * 0.56;
+  const adv = h * 0.78;
+  const halfH = h * 0.5;
+  const sw = Math.max(1, strokeWidth || 2);
+  let cx = x;
+
+  ctx.save();
+  ctx.lineWidth = sw;
+  ctx.lineCap = "square";
+  ctx.lineJoin = "miter";
+
+  for (const ch of String(text)) {
+    const mask = SEG7_MASK[ch];
+    if (mask !== undefined) {
+      ctx.beginPath();
+      if (mask & 0x01) { ctx.moveTo(cx, y); ctx.lineTo(cx + w, y); }
+      if (mask & 0x02) { ctx.moveTo(cx + w, y); ctx.lineTo(cx + w, y + halfH); }
+      if (mask & 0x04) { ctx.moveTo(cx + w, y + halfH); ctx.lineTo(cx + w, y + h); }
+      if (mask & 0x08) { ctx.moveTo(cx, y + h); ctx.lineTo(cx + w, y + h); }
+      if (mask & 0x10) { ctx.moveTo(cx, y + halfH); ctx.lineTo(cx, y + h); }
+      if (mask & 0x20) { ctx.moveTo(cx, y); ctx.lineTo(cx, y + halfH); }
+      if (mask & 0x40) { ctx.moveTo(cx, y + halfH); ctx.lineTo(cx + w, y + halfH); }
+      ctx.stroke();
+      cx += adv;
+    } else if (ch === ".") {
+      const dot = Math.max(2, sw * 1.15);
+      ctx.fillRect(cx, y + h - dot, dot, dot);
+      cx += adv * 0.55;
+    } else if (ch === " ") {
+      cx += adv * 0.6;
+    } else {
+      ctx.font = `600 ${h}px "JetBrains Mono", monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(ch, cx, y - h * 0.08);
+      cx += adv;
+    }
+  }
+  ctx.restore();
+}
+
 function drawWireShape(s) {
   if (!state.enabledLayers.has(s.layer) || s.w <= 0) return;
   const color = resolveColor(s.color);
@@ -222,27 +297,16 @@ function drawWireShape(s) {
       break;
     }
     case 5: { // FLOAT (i32 / 1000)
-      const fs = Math.max(8, s.a || 18);
-      ctx.font = `600 ${fs}px "JetBrains Mono", monospace`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText((s.i32 / 1000).toFixed(3).replace(/\.?0+$/, ""), x, y - fs * 0.1);
+      const str = (s.i32 / 1000).toFixed(3).replace(/\.?0+$/, "");
+      drawDigitalText(ctx, str, x, y, s.a || 18, s.w || 2);
       break;
     }
     case 6: { // INTEGER
-      const fs = Math.max(8, s.a || 18);
-      ctx.font = `600 ${fs}px "JetBrains Mono", monospace`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(String(s.i32), x, y - fs * 0.1);
+      drawDigitalText(ctx, String(s.i32), x, y, s.a || 18, s.w || 2);
       break;
     }
     case 7: { // TEXT
-      const fs = Math.max(8, s.a || 18);
-      ctx.font = `600 ${fs}px "JetBrains Mono", monospace`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(s.text || "", x, y - fs * 0.1);
+      drawDigitalText(ctx, s.text || "", x, y, s.a || 18, s.w || 2);
       break;
     }
     default:
@@ -281,7 +345,7 @@ function applyLinkSim(frame, nowMs) {
 }
 
 async function pollCppFrame(nowMs) {
-  if (state.fetching) return;
+  if (state.fetching || !state.scene) return;
   state.fetching = true;
   try {
     const params = collectInputParams(nowMs);
@@ -291,8 +355,9 @@ async function pollCppFrame(nowMs) {
       body: JSON.stringify(params),
     });
     const frame = await resp.json();
+    if (params.scene !== state.scene) return;
     if (!resp.ok) {
-      setStatus(`渲染失败：${frame.error || resp.status}`);
+      setStatus(`加载/编译失败：${frame.error || resp.status}`);
       return;
     }
     state.lastFrame = frame;
@@ -382,13 +447,41 @@ function buildLayerGrid() {
   }
 }
 
+async function refreshFileList(preserveCurrent = true) {
+  const resp = await fetch("/api/scenes");
+  const data = await resp.json();
+  const sel = document.getElementById("scene-select");
+  const prev = preserveCurrent ? state.scene : "";
+  sel.innerHTML = "";
+  for (const sc of data.scenes || []) {
+    const opt = document.createElement("option");
+    opt.value = sc.id;
+    opt.textContent = sc.name;
+    sel.appendChild(opt);
+  }
+  const available = (data.scenes || []).map((s) => s.id);
+  if (prev && available.includes(prev)) {
+    state.scene = prev;
+  } else if (available.includes("infantry.cpp")) {
+    state.scene = "infantry.cpp";
+  } else if (available.length > 0) {
+    state.scene = available[0];
+  } else {
+    state.scene = "";
+  }
+  sel.value = state.scene;
+  setStatus(state.scene ? `已加载 ${state.scene}（首次切换将自动编译）` : "未在 referee/app/ui/ 下找到 UI .cpp 文件");
+}
+
 // 绑定 UI 控件
 document.getElementById("scene-select").addEventListener("change", (e) => {
   state.scene = e.target.value;
+  state.lastFrame = null;
   state.displayedById.clear();
   state.inFlightQueue = [];
-  setStatus(`已切换场景：${e.target.selectedOptions[0].textContent}`);
+  setStatus(`正在编译并加载 ${state.scene}...`);
 });
+document.getElementById("btn-refresh-files").addEventListener("click", () => refreshFileList(true));
 document.getElementById("btn-team").addEventListener("click", (e) => {
   state.team = state.team === "red" ? "blue" : "red";
   e.target.textContent = `阵营：${state.team === "red" ? "红方" : "蓝方"}`;
@@ -424,13 +517,18 @@ document.getElementById("sim-enable").addEventListener("change", (e) => {
 });
 
 document.getElementById("btn-rebuild").addEventListener("click", async () => {
-  setStatus("正在重新编译 C++ 预览程序...");
-  const resp = await fetch("/api/rebuild", { method: "POST" });
+  if (!state.scene) return;
+  setStatus(`正在重新编译 ${state.scene}...`);
+  const resp = await fetch("/api/rebuild", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scene: state.scene }),
+  });
   const data = await resp.json();
   if (resp.ok && data.ok) {
     state.displayedById.clear();
     state.inFlightQueue = [];
-    setStatus("C++ 编译成功，已热重启预览进程");
+    setStatus(`${state.scene} 编译成功，已热重启预览进程`);
   } else {
     setStatus(`编译失败：${data.error || "未知错误"}`);
     alert("C++ 编译失败：\n" + (data.error || "未知错误"));
@@ -439,9 +537,17 @@ document.getElementById("btn-rebuild").addEventListener("click", async () => {
 
 for (const [id, outId, fmt] of [
   ["in-chassis-deg", "val-chassis-deg", (v) => `${v}°`],
+  ["in-chassis-yaw-rpm", "val-chassis-yaw-rpm", (v) => `${v} rpm`],
+  ["in-chassis-pitch", "val-chassis-pitch", (v) => `${v}°`],
+  ["in-chassis-roll", "val-chassis-roll", (v) => `${v}°`],
+  ["in-gimbal-pitch", "val-gimbal-pitch", (v) => `${v}°`],
+  ["in-gimbal-roll", "val-gimbal-roll", (v) => `${v}°`],
   ["in-leg-deg", "val-leg-deg", (v) => `${v}°`],
   ["in-cap-v", "val-cap-v", (v) => `${Number(v).toFixed(1)} V`],
   ["in-bat-v", "val-bat-v", (v) => `${Number(v).toFixed(1)} V`],
+  ["in-buf-cap-v", "val-buf-cap-v", (v) => `${Number(v).toFixed(1)} V`],
+  ["in-tof-m", "val-tof-m", (v) => `${Number(v).toFixed(1)} m`],
+  ["in-power-w", "val-power-w", (v) => `${v} W`],
   ["in-friction-v", "val-friction-v", (v) => `${v}`],
   ["in-bullets", "val-bullets", (v) => `${v}`],
   ["sim-base-hp", "val-base-hp", (v) => `${v}`],
@@ -481,15 +587,7 @@ window.addEventListener("resize", fitViewport);
 
 async function boot() {
   buildLayerGrid();
-  const resp = await fetch("/api/scenes");
-  const data = await resp.json();
-  const sel = document.getElementById("scene-select");
-  for (const sc of data.scenes || []) {
-    const opt = document.createElement("option");
-    opt.value = sc.id;
-    opt.textContent = sc.name;
-    sel.appendChild(opt);
-  }
+  await refreshFileList(false);
   fitViewport();
   requestAnimationFrame(drawLoop);
 }
